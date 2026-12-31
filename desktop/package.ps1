@@ -62,7 +62,7 @@ if ((Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $setup)) {
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $icon = Join-Path $desktop 'TinteroRedux.ico'
 $source = Join-Path $PSScriptRoot 'Setup.cs'
-$references = @('System','System.Core','System.Windows.Forms','System.Drawing','System.Web.Extensions',
+$references = @('System','System.Core','System.Windows.Forms','System.Drawing',
     'System.IO.Compression','System.IO.Compression.FileSystem','Microsoft.CSharp') | ForEach-Object { "/reference:$_.dll" }
 & $compiler /nologo /target:winexe /platform:x64 /codepage:65001 "/out:$setup" "/win32icon:$icon" "/resource:$archive,Payload.zip" @references $source
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build Setup.' }

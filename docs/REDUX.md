@@ -6,11 +6,13 @@ Redux is based on Tintero v0.4.1 and uses a locally configured inference engine 
 
 Download Setup or the portable ZIP from [GitHub Releases](https://github.com/Miniico/tintero-redux/releases). Both require Python 3.10+ and the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Bring a compatible Tintero engine and a model configuration. Neither package contains model weights.
 
-- **Setup.** Installs for the current Windows user, sets up a Python environment using PyPI, and creates a desktop shortcut. It can copy an existing Tintero engine profile.
-- **Portable ZIP.** Extract the archive. From the extracted directory, run `py -3 -m venv .venv` and `.venv\Scripts\python.exe -m pip install -r requirements-redux.txt`. Add your profile as `redux.local.json`, with the engine working directory and model paths pointing to your existing installation, and open `desktop/TinteroRedux.exe`.
+- **Setup.** Installs for the current Windows user, sets up a Python environment using PyPI, and creates a desktop shortcut.
+- **Portable ZIP.** Extract the archive. From the extracted directory, run `py -3 -m venv .venv` and `.venv\Scripts\python.exe -B -m serve.redux_setup`, then open `desktop/TinteroRedux.exe`.
 - **CLI.** Run `python redux.py --offline` from the directory with your virtual environment active and open `http://127.0.0.1:8085/#company`. The API endpoint is `http://127.0.0.1:8085/v1`.
 
-For MCP, provide a local configuration via `--mcp-config`. Offline mode skips that configuration and disables update checks.
+On first launch, Redux looks for configured Tintero installations in common folders and through Tintero shortcuts. If yours is elsewhere, select its installation folder or JSON profile. The wizard checks for the executable and all parts of the local GGUF before offering a profile. It also checks the vision executable and projector when the profile uses images. Redux saves a separate `redux.local.json` that points to your current engine and model files. The original profile and model files stay in place. If you already have `redux.local.json`, Redux uses it directly.
+
+After installing dependencies and configuring a local engine and model, launch `desktop/TinteroRedux.exe --offline` to use the desktop app without integrations or update checks. For MCP in an online CLI session, provide a local configuration with `--mcp-config`.
 
 ## Updating Redux
 

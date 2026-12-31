@@ -92,6 +92,7 @@ build-vision.bat
 /local-projects.json
 /integrations.json
 /*.local.json
+/redux.local.id
 /coding-*.json
 /serve/web/activity-*.js
 /serve/web/project-*.js

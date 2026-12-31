@@ -5532,7 +5532,12 @@ def make_handler(svc: Service):
                 engine_ready = getattr(svc.engine, "ready", getattr(svc.engine, "alive", None))
                 ready = (status == "ok" and not svc.unloaded and svc.engine.max_context > 0
                          and (engine_ready is None or engine_ready()))
+                desktop_identity = {}
+                if self.client_address[0] in ("127.0.0.1", "::1"):
+                    desktop_identity = {"redux_installation": os.environ.get("TINTERO_REDUX_INSTALLATION"),
+                                        "redux_offline": os.environ.get("TINTERO_OFFLINE") == "1"}
                 self._json(200, {"status": status, "ready": ready,
+                                 **desktop_identity,
                                  "max_context": svc.engine.max_context, "model": svc.model,
                                  **slot_info,
                                  "max_text_file": text_file_limit(svc.engine.max_context),

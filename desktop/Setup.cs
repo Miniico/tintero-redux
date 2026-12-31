@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Tintero Redux Setup")]
@@ -33,18 +31,21 @@ internal static class Setup
             if (Directory.Exists(destination)) throw new IOException("An installation already exists at " + destination
                 + ". Use the portable ZIP in a separate folder for this version.");
             string python = FindPython();
-            string configuration = SelectConfiguration();
             Extract(destination);
             File.AppendAllText(Path.Combine(destination, "Setup.log"), "Installing the Python environment.\r\n");
             string flags = Path.GetFileName(python).Equals("py.exe", StringComparison.OrdinalIgnoreCase) ? "-3 " : "";
             Run(python, flags + "-m venv .venv", destination);
             Run(Path.Combine(destination, ".venv", "Scripts", "python.exe"),
-                "-m pip install --disable-pip-version-check --index-url https://pypi.org/simple -r requirements-redux.txt", destination);
-            if (configuration != null) SetConfiguration(configuration, destination);
+                "-B -m serve.redux_setup", destination);
             CreateShortcut(destination);
-            MessageBox.Show(configuration != null ? "Tintero Redux is ready. Open its desktop shortcut."
-                : "Tintero Redux is installed. Follow the setup guide to select a Tintero engine and model.",
-                "Tintero Redux Setup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (MessageBox.Show("Installation complete. Open Tintero Redux to detect and reuse the engine and models already on this computer?",
+                "Tintero Redux Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            {
+                var launcher = new ProcessStartInfo(Path.Combine(destination, "desktop", "TinteroRedux.exe"))
+                { WorkingDirectory = destination, UseShellExecute = false };
+                launcher.EnvironmentVariables["TINTERO_SETUP_SOURCE"] = AppDomain.CurrentDomain.BaseDirectory;
+                Process.Start(launcher);
+            }
             return 0;
         }
         catch (Exception error)
@@ -86,28 +87,6 @@ internal static class Setup
         string windowsLauncher = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "py.exe");
         if (File.Exists(windowsLauncher)) return windowsLauncher;
         throw new FileNotFoundException("Install Python 3.10 or later from python.org and make it available in PATH.");
-    }
-
-    private static string SelectConfiguration()
-    {
-        if (MessageBox.Show("Do you want to reuse an existing Tintero engine profile (JSON)?",
-            "Tintero Redux Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return null;
-        using (var dialog = new OpenFileDialog {Filter = "Tintero profile (*.json)|*.json", CheckFileExists = true})
-            return dialog.ShowDialog() == DialogResult.OK ? dialog.FileName : null;
-    }
-
-    private static void SetConfiguration(string profile, string destination)
-    {
-        var serializer = new JavaScriptSerializer {MaxJsonLength = 1000000};
-        var data = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(profile));
-        string directory = Path.GetDirectoryName(profile);
-        object cwd;
-        data.TryGetValue("cwd", out cwd);
-        data["cwd"] = Path.GetFullPath(Path.Combine(directory, Convert.ToString(cwd)));
-        data.Remove("mcp_servers");
-        data.Remove("mcpServers");
-        data.Remove("api_key");
-        File.WriteAllText(Path.Combine(destination, "redux.local.json"), serializer.Serialize(data));
     }
 
     private static void Run(string executable, string arguments, string directory)
