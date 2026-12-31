@@ -20,7 +20,14 @@ internal sealed class TinteroWindow : Form
     private static readonly Uri Home = new Uri("http://127.0.0.1:8085/#company");
     private readonly string appRoot = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
     private readonly bool offline;
+    private bool updateRequested;
     private const int UseImmersiveDarkMode = 20;
+
+    private static bool IsLegacyInstall(string root)
+    {
+        return File.Exists(Path.Combine(root, "launch-integrations.py")) &&
+            File.Exists(Path.Combine(root, "coding-vision.json"));
+    }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int enabled, int size);
@@ -34,7 +41,28 @@ internal sealed class TinteroWindow : Form
     [STAThread]
     private static void Main(string[] args)
     {
-        using (var single = new Mutex(false, "TinteroReduxDesktop"))
+        var root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
+        var update = Path.Combine(root, ".redux-update");
+        if (File.Exists(Path.Combine(update, "pending.json")))
+        {
+            var worker = Path.Combine(update, "worker.py");
+            if (!File.Exists(worker))
+            {
+                MessageBox.Show("Falta el recuperador de una actualización pendiente.", "Tintero Redux");
+                return;
+            }
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = Path.Combine(root, ".venv", "Scripts", "python.exe"),
+                Arguments = string.Format("-B {0}{1}{0} --recover {0}{2}{0} {3}", (char)34, worker, root, Process.GetCurrentProcess().Id),
+                WorkingDirectory = root,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            return;
+        }
+        using (var single = new Mutex(false, IsLegacyInstall(root) ? "TinteroCodingDesktop" : "TinteroReduxDesktop"))
         {
             try { if (!single.WaitOne(0)) return; }
             catch (AbandonedMutexException) { }
@@ -72,9 +100,12 @@ internal sealed class TinteroWindow : Form
         try
         {
             var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Tintero Redux", "DesktopProfile");
+                IsLegacyInstall(appRoot) ? "Tintero" : "Tintero Redux", "DesktopProfile");
             var environment = await CoreWebView2Environment.CreateAsync(null, data);
             await web.EnsureCoreWebView2Async(environment);
+            await web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                "Object.defineProperty(window, 'reduxNativeUpdater', {value: true});");
+            web.CoreWebView2.WebMessageReceived += OnWebMessage;
             web.CoreWebView2.NavigationStarting += (sender, args) =>
             {
                 var target = new Uri(args.Uri);
@@ -108,6 +139,31 @@ internal sealed class TinteroWindow : Form
         return uri.Scheme == Home.Scheme && uri.Host == Home.Host && uri.Port == Home.Port;
     }
 
+    private async void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+    {
+        Uri origin;
+        if (!Uri.TryCreate(args.Source, UriKind.Absolute, out origin) || !IsLocal(origin) || origin.AbsolutePath != "/")
+            return;
+        string message;
+        try { message = args.TryGetWebMessageAsString(); }
+        catch (ArgumentException) { return; }
+        if (message == "redux:start-update" && !updateRequested)
+        {
+            updateRequested = true;
+            await web.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('redux-native-update',{detail:" +
+                Process.GetCurrentProcess().Id + "}));");
+        }
+        else if (message == "redux:update-rejected")
+        {
+            updateRequested = false;
+        }
+        else if (message == "redux:close-for-update" && updateRequested &&
+                 File.Exists(Path.Combine(appRoot, ".redux-update", "pending.json")))
+        {
+            Close();
+        }
+    }
+
     private static async Task<bool> IsReady(HttpClient http)
     {
         try
@@ -131,7 +187,8 @@ internal sealed class TinteroWindow : Form
             using (var service = Process.Start(new ProcessStartInfo
             {
                 FileName = Path.Combine(appRoot, ".venv", "Scripts", "python.exe"),
-                Arguments = offline ? "redux.py --offline" : "redux.py",
+                Arguments = (IsLegacyInstall(appRoot) ? "-B launch-integrations.py --vision" : "-B redux.py") +
+                    (offline ? " --offline" : ""),
                 WorkingDirectory = appRoot,
                 UseShellExecute = false,
                 CreateNoWindow = true,

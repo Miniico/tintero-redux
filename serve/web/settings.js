@@ -1,6 +1,7 @@
 // Local server, API key, connections and updates.
 import {S, api, copy, ctx, emit, getKey, h, int, setKey, setText, tokens} from "./lib.js";
 import {changeLanguage, language} from "./i18n.js";
+import {updatePanel} from "./redux-updates.js";
 
 const el = {};
 let loaded = false;
@@ -79,6 +80,7 @@ export function mount(root) {
   // --- MCP and updates
   el.mcp = h("div");
   el.update = h("div");
+  el.loadReduxUpdate = updatePanel(el.update);
 
   root.append(h("header", {class: "dash-heading"}, h("div", null, h("h1", null, "Ajustes"),
     h("p", null, "Modelo, acceso local e integraciones"))),
@@ -95,7 +97,7 @@ export function mount(root) {
       h("h2", {class: "section"}, "Clave de API"),
       setting("Clave", "Solo se necesita si el servicio arrancó con --api-key o TINTERO_API_KEY.",
         [el.key, h("button", {class: "btn", type: "button", onclick: saveKey}, "Guardar")], el.keyStatus)),
-    h("section", null, h("h2", {class: "section"}, "Motor de inferencia"),
+    h("section", null, h("h2", {class: "section"}, "Actualizaciones de Redux"),
       h("p", null, "Tintero Redux se basa en Tintero, el proyecto de Sergio (GodGMN) y sus colaboradores."),
       el.update),
     h("section", {class: "wide"}, h("h2", {class: "section"}, "Servidores MCP"), el.mcp),
@@ -130,7 +132,7 @@ async function refresh() {
     el.ctxStatus.say(e.status === 401 ? "Añade la clave de API para cambiar los ajustes del servicio." : e.message, "bad");
   }
   api("mcp").then((m) => { S.mcp = m; drawMcp(); }).catch(() => {});
-  loadUpdate(false);
+  el.loadReduxUpdate();
   update();
 }
 
@@ -296,29 +298,4 @@ function drawMcp() {
     return setting([s.name, " ", h("span", {class: "muted mono"}, `${s.transport} · ${states[s.status] || s.status}`)],
       s.error || help, h("span", {class: "num"}, `${tools.length} ${tools.length === 1 ? "herramienta" : "herramientas"}`));
   }));
-}
-
-// ---------------------------------------------------------------- updates
-async function loadUpdate(force) {
-  try {
-    const u = await api(force ? "api/update?force=1" : "api/update");
-    const rows = [setting("Versión instalada", null, h("span", {class: "num"}, `v${u.current}`))];
-    if (!u.enabled) {
-      rows.push(h("p", {class: "muted"}, "La búsqueda de actualizaciones está desactivada (TINTERO_UPDATE_CHECK=0)."));
-    } else if (u.error) {
-      rows.push(h("div", {class: "status-line bad"}, "No se pudieron comprobar las actualizaciones.",
-        h("details", null, h("summary", null, "Detalle técnico"), h("p", null, u.error))));
-    } else if (u.latest) {
-      rows.push(setting("Última versión", null,
-        /^https?:\/\//i.test(u.latest.url || "")
-          ? h("a", {href: u.latest.url, target: "_blank", rel: "noopener noreferrer", class: "num"}, u.latest.tag)
-          : h("span", {class: "num"}, u.latest.tag)));
-      if (u.newer) rows.push(h("p", {class: "status-line"}, "Hay una versión nueva disponible. Consulta los detalles en su página de publicación."));
-      if (!u.newer) rows.push(h("p", {class: "status-line good"}, "Tintero está al día."));
-    }
-    rows.push(h("button", {class: "btn small", type: "button", onclick: () => loadUpdate(true)}, "Buscar actualizaciones de Tintero"));
-    el.update.replaceChildren(...rows);
-  } catch (e) {
-    el.update.replaceChildren(h("p", {class: "status-line bad"}, e.message));
-  }
 }

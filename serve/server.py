@@ -5169,9 +5169,11 @@ def parse_cors_origins(value) -> list[str]:
 
 def make_handler(svc: Service):
     from serve.redux_benchmark import Comparison
+    from serve.redux_updates import ReduxUpdates
     company_graph = None
     company_graph_lock = threading.Lock()
     benchmark = Comparison(svc, ROOT / "company-data" / "benchmark.json")
+    redux_updates = ReduxUpdates(ROOT)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
@@ -5539,7 +5541,8 @@ def make_handler(svc: Service):
                                  # videos: the llama.cpp encoder's (as /v1/models' input_modalities); DeepSeek's and
                                  # MiniMax's engine-run towers read pictures only
                                  "videos": svc.supports_video(),
-                                 "version": MAYA_VERSION, "mcp_tools": bool(svc.mcp), "unloaded": svc.unloaded,
+                                 "version": MAYA_VERSION, "redux_version": redux_updates.current,
+                                 "mcp_tools": bool(svc.mcp), "unloaded": svc.unloaded,
                                  # the web chat sends past answers' thinking back (a Qwen3.x template keeps it): the
                                  # history then reads as the model wrote it, and the next turn goes on from there
                                  "history_thinking": bool(getattr(svc.template, "keeps_thinking", False)),
@@ -5556,6 +5559,9 @@ def make_handler(svc: Service):
                 # folder can update itself
                 if self._authorized():
                     self._json(200, svc.updater.check(force="force=1" in self.path))
+            elif path == "/api/redux/update":
+                if self._authorized() and self._local_workspace_ok():
+                    self._json(200, redux_updates.info())
             elif path == "/status":
                 if not self._authorized():   # (it carries `tail`: the last 600 characters written)
                     return
@@ -5677,6 +5683,38 @@ def make_handler(svc: Service):
                 return
             path = self.path.split("?")[0].rstrip("/")   # Claude Code posts /v1/messages?beta=true
             try:
+                if path == "/api/redux/update":
+                    if not self._local_workspace_ok() or not self._own_page("Redux updates"):
+                        return
+                    if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                        return self._fail(403, "invalid_request_error", "Abre Ajustes en Tintero Redux.")
+                    request = json.loads(self._body() or b"{}")
+                    if not isinstance(request, dict):
+                        raise ValueError("Solicitud de actualización inválida.")
+                    operation = request.get("op")
+                    if operation == "check":
+                        return self._json(200, redux_updates.check(force=request.get("force") is True))
+                    if operation == "download":
+                        return self._json(200, redux_updates.download())
+                    if operation != "apply":
+                        raise ValueError("Operación de actualización desconocida.")
+                    stop_event = getattr(svc, "redux_stop", None)
+                    if stop_event is None or self.server.server_address[1] != 8085:
+                        raise ValueError("La actualización requiere el servicio de escritorio de Redux en el puerto 8085.")
+                    live = svc.metrics()["live"]
+                    response_jobs = svc.response_jobs.stats()
+                    if (benchmark.token or svc.reloading() or svc.updater.busy()
+                            or live["active"] or live.get("queued") or live.get("media_preparation")
+                            or response_jobs["running"] or response_jobs["queued"] or (company_graph and company_graph.running)):
+                        return self._fail(409, "conflict", "Espera a que terminen las tareas de Redux antes de instalar.")
+                    redux_updates.apply(request.get("desktop"))
+                    try:
+                        self._json(200, {"ok": True})
+                    finally:
+                        stop_event.set()
+                    return
+                if redux_updates.phase == "installing":
+                    return self._fail(409, "conflict", "Redux se está cerrando para instalar una actualización.")
                 if path == "/api/redux/benchmark":
                     if not self._local_workspace_ok() or not self._own_page("local benchmarks"):
                         return
@@ -6878,6 +6916,8 @@ def main(argv=None) -> int:
               f"{', '.join(hub.servers)}", flush=True)
         hub.start()
         atexit.register(hub.close)                      # the servers Strata started end with it
+    stop = threading.Event()
+    svc.redux_stop = stop
     httpd = serve(svc, host=a.host, port=a.port)
     svc.start_idle_unload()
     here = "127.0.0.1" if a.host in ("0.0.0.0", "", "::") else a.host
@@ -6905,7 +6945,6 @@ def main(argv=None) -> int:
     # conversation.  A second signal while that runs (systemd signals the whole group, then the supervisor again) is
     # ignored instead of cutting it short - except a second Ctrl+C, which ends the server at once (the engine then ends
     # when its input closes).
-    stop = threading.Event()
     stop_signals(stop)
     if a.parent_pipe:
         watch_parent(lambda why: request_stop(stop, why))

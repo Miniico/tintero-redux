@@ -12,6 +12,12 @@ Download Setup or the portable ZIP from [GitHub Releases](https://github.com/Min
 
 For MCP, provide a local configuration via `--mcp-config`. Offline mode skips that configuration and disables update checks.
 
+## Updating Redux
+
+Open Settings in the Windows desktop app and choose **Check for Redux updates**. Download the stable release from GitHub and confirm **Install and restart** after the download has been verified against GitHub's SHA-256 digest.
+
+The update replaces the packaged application files and keeps the existing model, engine profile, project registry, memory, imported chats and WebView2 profile in place. If the new service cannot start, Redux restores the previous application files. A release that requires a different Tintero engine or Python dependencies needs a compatible runtime before the in-app install can continue.
+
 ## Credits
 
 - Original engine and project by [Sergio, GodGMN on GitHub](https://github.com/GodGMN), [@SergioGMN on X](https://x.com/SergioGMN), and the [Tintero contributors](https://github.com/GodGMN/tintero/graphs/contributors). [Original license](../LICENSE).

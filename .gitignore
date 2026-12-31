@@ -101,3 +101,5 @@ build-vision.bat
 /desktop/*.dll
 /.env
 /.env.*
+/.redux-update/
+/REDUX_RELEASE

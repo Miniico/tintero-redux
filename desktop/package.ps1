@@ -19,6 +19,7 @@ foreach ($directory in @($desktop, (Join-Path $payload 'serve/web'), (Join-Path 
 $top = @('redux.py', 'tintero.py', 'VERSION', 'README.md', 'requirements-redux.txt')
 $top += Get-ChildItem -LiteralPath $root -File -Filter 'LICENSE*' | ForEach-Object Name
 foreach ($file in $top) { Copy-Item -LiteralPath (Join-Path $root $file) -Destination $payload }
+Set-Content -LiteralPath (Join-Path $payload 'REDUX_RELEASE') -Value $Version -Encoding ascii
 Copy-Item -LiteralPath (Join-Path $root 'docs/REDUX.md') -Destination (Join-Path $payload 'docs')
 foreach ($file in @('gguf_reader.py', 'maya_names.py', 'strata_tokenizer.py')) {
     Copy-Item -LiteralPath (Join-Path $root "tools/$file") -Destination (Join-Path $payload 'tools')

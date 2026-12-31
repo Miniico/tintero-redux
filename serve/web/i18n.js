@@ -80,6 +80,7 @@ const english = Object.fromEntries([
   ["Cambiar perfil", "Change profile"], ["Perfil de rendimiento", "Performance profile"], ["Activo", "Active"],
   ["Aplicar", "Apply"], ["Límite de razonamiento", "Reasoning limit"], ["Límite de razonamiento en tokens", "Reasoning limit in tokens"],
   ["Clave", "Key"], ["Clave de API", "API key"], ["Sin clave", "No key"], ["Motor de inferencia", "Inference engine"],
+  ["Actualizaciones de Redux", "Redux updates"],
   ["Buscar actualizaciones de Tintero", "Check for Tintero updates"], ["Versión instalada", "Installed version"], ["Última versión", "Latest version"],
   ["Servidores MCP", "MCP servers"], ["Ver herramientas", "Show tools"], ["No hay servidores MCP configurados.", "No MCP servers configured."],
   ["Conectar herramientas", "Connect tools"], ["OpenAI y Anthropic comparten puerto", "OpenAI and Anthropic share one port"],
