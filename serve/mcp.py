@@ -90,6 +90,9 @@ class StdioTransport:
 
     def start(self):
         env = dict(os.environ)
+        if self.name == "workspace":
+            env.pop("TINTERO_GITHUB_BEARER", None)
+            env.pop("TINTERO_CLOUDFLARE_BEARER", None)
         env.update({str(k): str(v) for k, v in (self.cfg.get("env") or {}).items()})
         command = str(self.cfg["command"])
         # On Windows `npx`, `uvx` and friends are .cmd files that CreateProcess finds only with their extension
@@ -249,6 +252,13 @@ class HttpTransport:
     def __init__(self, name: str, cfg: dict):
         self.name, self.url = name, str(cfg["url"])
         self.headers = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
+        # Credentials are supplied by the local launcher and never written to the run config.
+        bearer = {
+            "https://api.githubcopilot.com/mcp/": "TINTERO_GITHUB_BEARER",
+            "https://mcp.cloudflare.com/mcp": "TINTERO_CLOUDFLARE_BEARER",
+        }.get(self.url)
+        if bearer and os.environ.get(bearer):
+            self.headers["Authorization"] = "Bearer " + os.environ[bearer]
         self.session = None
         self.protocol = None                             # sent as MCP-Protocol-Version once negotiated
         self.next_id = 0
@@ -502,11 +512,12 @@ class McpHub:
         if wait:
             self.wait(None)
 
-    def wait(self, timeout: float | None) -> None:
+    def wait(self, timeout: float | None, names=None) -> None:
         """Wait (up to `timeout` s in all) for servers that are still starting."""
         end = None if timeout is None else time.monotonic() + timeout
         for t in self.threads:
-            t.join(None if end is None else max(0.0, end - time.monotonic()))
+            if names is None or t.name.removeprefix("mcp-") in names:
+                t.join(None if end is None else max(0.0, end - time.monotonic()))
 
     def routes(self) -> dict[str, tuple[McpServer, str]]:
         """tool name the model sees -> (server, the tool's own name).  A server that stopped after it was ready keeps
@@ -536,11 +547,19 @@ class McpHub:
             schema = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {}
             out.append({"name": name, "description": str(t.get("description") or t.get("title") or ""),
                         "parameters": schema or {"type": "object", "properties": {}}})
+        if os.environ.get("TINTERO_COMPACT_MCP") == "1":
+            from serve.compact_mcp import compact_tools
+            return compact_tools(out)
         return out
 
     def call(self, name: str, arguments: dict, cancel: threading.Event | None = None) -> dict:
         """Run one tool -> {"ok", "text" (what the model reads, capped), "chars" (its full length), "truncated",
         "ms", "server", "tool"}.  Errors become text starting with "error:"; only McpCancelled is raised."""
+        if os.environ.get("TINTERO_COMPACT_MCP") == "1":
+            from serve.compact_mcp import handle_virtual
+            virtual = handle_virtual(self, name, arguments, cancel)
+            if virtual is not None:
+                return virtual
         t0 = time.monotonic()
         server, tool = self._routes.get(name) or self.routes().get(name, (None, name))
         out = {"server": server.name if server else None, "tool": tool}
@@ -558,6 +577,8 @@ class McpHub:
             except McpError as e:
                 text, ok = f"error: {e}", False
         cap = int(self.settings["max_result_chars"])
+        if os.environ.get("TINTERO_COMPACT_MCP") == "1" and cap > 0:
+            cap = min(cap, 6000)
         full = len(text)
         if cap > 0 and full > cap:
             text = text[:cap] + (f"\n\n[... truncated: the tool returned {full:,} characters; only the first "
@@ -651,6 +672,8 @@ def hub_from_config(cfg: dict, mcp_config_path: str | None = None) -> McpHub | N
         if block is None:
             raise SystemExit(f"[tintero] --mcp-config {mcp_config_path}: expected {{\"mcpServers\": {{...}}}}")
         servers.update(servers_from(block, f"--mcp-config {mcp_config_path}"))
+    if os.environ.get("TINTERO_OFFLINE") == "1":
+        servers = {name: config for name, config in servers.items() if name == "workspace" and "command" in config}
     if not servers:
         return None
     return McpHub(servers, settings_from(cfg))

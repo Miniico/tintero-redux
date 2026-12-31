@@ -75,7 +75,7 @@ export async function copy(text, button) {
   }
   if (button) {
     const was = button.textContent;
-    button.textContent = "Copied";
+    button.textContent = "Copiado";
     setTimeout(() => { button.textContent = was; }, 1200);
   }
 }

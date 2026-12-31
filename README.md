@@ -1,3 +1,22 @@
+<img src="serve/web/redux-icon-192.png" width="72" height="72" alt="Logo de Tintero Redux">
+
+# Tintero Redux
+
+**Tu equipo de IA local.** Redux es un fork comunitario de Tintero. Reúne conversaciones, proyectos, agentes y revisiones de código en un estudio de escritorio con una oficina pixel art y un monitor del modelo local.
+
+- **Estudio.** Inés coordina el trabajo, los agentes pueden trabajar en paralelo y los encargos interrumpidos se pueden retomar.
+- **Proyectos.** Memoria revisable, reuniones con acta descargable, tablero y copias de trabajo separadas.
+- **Buzón.** Revisión de diffs, conflictos y pruebas. Commit y push requieren autorizaciones separadas.
+- **Monitor.** Actividad del modelo, pantalla de rendimiento y estadísticas locales.
+
+El motor y la base de este proyecto son obra de **Sergio** ([GodGMN en GitHub](https://github.com/GodGMN) · [@SergioGMN en X](https://x.com/SergioGMN)) y [los colaboradores de Tintero](https://github.com/GodGMN/tintero/graphs/contributors). Gracias por crear y compartir [Tintero](https://github.com/GodGMN/tintero). Esta edición se desarrolló por separado. La [licencia MIT original](LICENSE) y los avisos de terceros se conservan.
+
+[Instalación de Redux y créditos del arte](docs/REDUX.md)
+
+---
+
+## Documentación de Tintero
+
 <h1><picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/tintero-wordmark-dark.png">
   <img src="assets/tintero-wordmark.png" alt="Tintero" width="300">

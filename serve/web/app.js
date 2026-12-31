@@ -1,16 +1,21 @@
 // The page shell: polls /health and /metrics, keeps the masthead's state current and switches pages by the URL hash.
-import {ApiError, S, api, emit, onChange, setText} from "./lib.js";
+import {ApiError, S, api, emit, h, onChange, setText} from "./lib.js";
 import * as monitor from "./monitor.js";
-import * as chat from "./chat.js";
 import * as settings from "./settings.js";
+import * as company from "./company.js";
 
-const pages = {monitor, chat, settings};
+const pages = {monitor, settings, company};
+const pageNames = {monitor: "Monitor", settings: "Ajustes", company: "Estudio"};
 const $ = (id) => document.getElementById(id);
 let current = null;
 const mounted = new Set();
 
 function route() {
-  const name = (location.hash.slice(1) || "monitor").split("/")[0];
+  let name = (location.hash.slice(1) || "monitor").split("/")[0];
+  if (name === "chat" || name === "projects") {
+    history.replaceState(null, "", name === "projects" ? "#company/proyectos" : "#company");
+    name = "company";
+  }
   const page = pages[name] ? name : "monitor";
   for (const [n, mod] of Object.entries(pages)) {
     const el = $(`page-${n}`);
@@ -23,7 +28,7 @@ function route() {
   });
   current = page;
   pages[page].show?.();
-  document.title = page === "monitor" ? "Tintero" : `${page[0].toUpperCase()}${page.slice(1)} · Tintero`;
+  document.title = `${pageNames[page]} · Tintero Redux`;
 }
 
 // ---------------------------------------------------------------- polling
@@ -66,9 +71,9 @@ async function pollMetrics() {
 
 // ---------------------------------------------------------------- masthead
 const STATES = {
-  idle: "Ready", generating: "Writing", reading: "Reading the prompt", unloaded: "Model unloaded",
-  reloading: "Reloading the model", updating: "Updating", loading: "Loading the model",
-  down: "Server unreachable", key: "API key needed", connecting: "Connecting",
+  idle: "Listo", generating: "Generando", reading: "Leyendo el contexto", unloaded: "Modelo descargado de memoria",
+  reloading: "Recargando modelo", updating: "Actualizando", loading: "Cargando modelo",
+  down: "Servicio desconectado", key: "Se necesita una clave API", connecting: "Conectando",
 };
 export function serverState() {
   if (S.conn === "down" || S.conn === "key" || S.conn === "connecting") return S.conn;
@@ -88,7 +93,7 @@ function masthead() {
   st.dataset.s = s;
   let label = stateLabel(s);
   const live = S.metrics && S.metrics.live;
-  if (s === "generating" && live && live.tok_s) label = `Writing · ${live.tok_s.toFixed(1)} tok/s`;
+  if (s === "generating" && live && live.tok_s) label = `Generando · ${live.tok_s.toFixed(1)} tok/s`;
   setText(st.querySelector(".state-text"), label);
   if (h) {
     const v = $("version");
@@ -99,22 +104,68 @@ function masthead() {
   const notice = $("notice");
   if (s === "key") {
     notice.className = "notice bad";
-    notice.replaceChildren("This server needs an API key. ", Object.assign(document.createElement("a"),
-      {href: "#settings", textContent: "Add it in Settings"}), ".");
+    notice.replaceChildren("El servicio requiere una clave API. ", Object.assign(document.createElement("a"),
+      {href: "#settings", textContent: "Añádela en Ajustes"}), ".");
     notice.hidden = false;
   } else if (s === "down") {
     notice.className = "notice bad";
-    notice.textContent = "The server is not answering. The page reconnects by itself when it is back.";
+    notice.textContent = "El servicio local no responde. Tintero Redux volverá a conectarse cuando esté disponible.";
     notice.hidden = false;
   } else {
     notice.hidden = true;
   }
 }
 
+function commands() {
+  const search = h("input", {type: "text", placeholder: "Buscar sección…", "aria-label": "Buscar sección"});
+  const links = h("nav", {"aria-label": "Destinos"});
+  const dialog = h("dialog", {class: "studio-palette", "aria-label": "Ir a una sección"}, search, links);
+  const destinations = [
+    ["Monitor · Resumen", "#monitor"], ["Monitor · Equipo", "#monitor/equipo"],
+    ["Monitor · Estadísticas", "#monitor/estadisticas"], ["Estudio · Conversación", "#company"],
+    ["Estudio · Oficina", "#company/oficina"], ["Estudio · Encargos", "#company/encargos"],
+    ["Estudio · Proyectos", "#company/proyectos"], ["Ajustes", "#settings"],
+  ];
+  const normalize = (text) => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  const filter = () => {
+    const query = normalize(search.value.trim());
+    const matches = destinations.filter(([label]) => normalize(label).includes(query));
+    links.replaceChildren(...(matches.length
+      ? matches.map(([label, hash]) => h("a", {href: hash, onclick: () => dialog.close()}, label))
+      : [h("p", {class: "muted"}, "No hay secciones que coincidan.")]));
+  };
+  const open = () => {
+    if (dialog.open) { dialog.close(); return; }
+    search.value = "";
+    filter();
+    dialog.showModal();
+    search.focus();
+  };
+  document.body.append(dialog);
+  $("command-open").addEventListener("click", open);
+  search.addEventListener("input", filter);
+  search.addEventListener("keydown", (event) => {
+    const first = links.querySelector("a");
+    if (!first) return;
+    if (event.key === "ArrowDown" || event.key === "Enter") {
+      event.preventDefault();
+      if (event.key === "Enter") first.click();
+      else first.focus();
+    }
+  });
+  window.addEventListener("keydown", (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+    if (document.querySelector("dialog[open]:not(.studio-palette)")) return;
+    event.preventDefault();
+    open();
+  });
+}
+
 onChange(masthead);
 onChange(() => { if (current && mounted.has(current)) pages[current].update?.(); });
 window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") emit(); });
+commands();
 route();
 pollHealth();
 pollMetrics();

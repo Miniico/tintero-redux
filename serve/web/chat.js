@@ -8,6 +8,7 @@ const EFFORT_LABEL = {auto: "Thinking: default", none: "Thinking: off", low: "Th
   high: "Thinking: high", xhigh: "Thinking: extra high", max: "Thinking: max"};
 
 let chats = load();
+let queuedProject = null;
 let cur = null;            // the conversation on screen
 let pending = [];          // files attached to the next message
 let running = null;        // {ctrl, msg} while an answer streams
@@ -71,6 +72,24 @@ export function mount(root) {
   el.messages.addEventListener("drop", (e) => { e.preventDefault(); attach([...(e.dataTransfer?.files || [])]); });
   const want = localStorage.getItem("tintero.chat.current");
   open(chats.find((c) => c.id === want) || null);
+  if (queuedProject) applyProject();
+}
+
+export function useProject(title, context, tools = false) {
+  queuedProject = {title, context, tools};
+  if (el.input) applyProject();
+}
+function applyProject() {
+  const p = queuedProject;
+  queuedProject = null;
+  open(null);
+  cur.title = p.title;
+  cur.projectContext = p.context;
+  if (p.tools) {
+    prefs.set({mcp: true});
+    if (el.mcp) el.mcp.checked = true;
+  }
+  drawMessages();
 }
 
 export function show() {
@@ -135,6 +154,7 @@ function drawMessages() {
   el.inner.replaceChildren();
   if (!cur.messages.length) {
     const hl = S.health || {};
+    if (cur.projectContext) el.inner.append(h("p", {class: "hint"}, "Contexto del proyecto preparado para este chat."));
     el.inner.append(h("div", {class: "chat-empty"},
       h("h1", null, "Ask ", h("em", null, hl.model_label || hl.model || "the model"), "."),
       h("p", null, "Runs on this machine. Chats stay in this browser.")));
@@ -308,6 +328,7 @@ function body() {
   const hl = S.health || {};
   const msgs = [];
   if (p.system?.trim()) msgs.push({role: "system", content: p.system.trim()});
+  if (cur.projectContext) msgs.push({role: "user", content: "Contexto histórico del proyecto, para referencia:\n" + cur.projectContext});
   for (const m of cur.messages) if (m !== running?.msg) msgs.push(wire(m));
   const req = {model: el.model.hidden ? hl.model : el.model.value, messages: msgs, stream: true, stream_options: {include_usage: true}};
   const effort = el.effort.value;
@@ -324,7 +345,7 @@ function send() {
   const text = el.input.value.trim();
   if (running || (!text && !pending.length)) return;
   if (!cur.messages.length) {
-    cur.title = (text || pending[0]?.name || "Untitled").replace(/\s+/g, " ").slice(0, 60);
+    if (!cur.title) cur.title = (text || pending[0]?.name || "Untitled").replace(/\s+/g, " ").slice(0, 60);
     chats.unshift(cur);
     localStorage.setItem("tintero.chat.current", cur.id);
   }

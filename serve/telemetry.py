@@ -25,6 +25,7 @@ import os
 import platform
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -1201,6 +1202,7 @@ class Telemetry:
             "psutil": self.ps is not None,
         }
         self._disk_prev = None
+        self._volume_sample = (0, {})
         if start:
             threading.Thread(target=self._loop, daemon=True).start()
 
@@ -1259,6 +1261,7 @@ class Telemetry:
         if self.ps:
             try:
                 s["cpu"] = self.ps.cpu_percent(interval=None)
+                s["cpu_per_thread"] = self.ps.cpu_percent(interval=None, percpu=True)
                 vm = self.ps.virtual_memory()
                 s["ram_used"], s["ram_total"] = vm.total - vm.available, vm.total
             except (OSError, RuntimeError):
@@ -1267,6 +1270,16 @@ class Telemetry:
             s["cpu"] = self.fallback.cpu()
             s["ram_used"], s["ram_total"] = self.fallback.ram()
         s["disk_read_mb"], s["disk_write_mb"] = self._disk()
+        since, volume = self._volume_sample
+        now = time.monotonic()
+        if not since or now - since >= 15:
+            try:
+                usage = shutil.disk_usage(os.getcwd())
+                volume = {"disk_used": usage.used, "disk_total": usage.total}
+            except OSError:
+                volume = {}
+            self._volume_sample = now, volume
+        s.update(volume)
         if self.extra:
             try:
                 s.update(self.extra())

@@ -1,9 +1,13 @@
 // Monitor: decode and prefill speed, what the server is doing now, the hardware, totals and the last requests.
 import {S, bar, clear, clock, ctx, gib, h, int, n1, secs, setText, since, spark, tokens} from "./lib.js";
 import {serverState, stateLabel} from "./app.js";
+import {dashboard} from "./monitor-dashboard.js";
 
-let all = false;
-export const showAll = () => all && !document.getElementById("page-monitor").hidden;
+let all = false, panel;
+export const showAll = () => Boolean(panel?.wantsHistory() && !document.getElementById("page-monitor").hidden);
+export function mount(root) { panel = dashboard(root, mountDetails, updateDetails); }
+export function show() { panel.show(); }
+export function update() { panel.update(); }
 
 const el = {};
 function figure(key, title, unit) {
@@ -42,7 +46,7 @@ function expertsBlock() {
   return x.root;
 }
 
-export function mount(root) {
+function mountDetails(root) {
   el.memnote = h("div", {class: "memnote", hidden: true});
   el.nowTitle = h("h3", null, "–");
   el.nowBar = bar("cobalt");
@@ -53,7 +57,7 @@ export function mount(root) {
   el.guard = h("p", {class: "muted", hidden: true, style: {fontSize: "13px", marginTop: "10px"}});
   el.tbody = h("tbody");
   el.reqAside = h("span", {class: "aside"});
-  el.allBtn = h("button", {class: "btn small quiet", onclick: () => { all = !all; update(); }}, "Show all");
+  el.allBtn = h("button", {class: "btn small quiet", onclick: () => { all = !all; updateDetails(); }}, "Ver todas");
   el.empty = h("div", {class: "empty"}, "No requests yet. Send one from Chat or any OpenAI or Anthropic client.");
 
   root.append(
@@ -82,8 +86,6 @@ export function mount(root) {
       el.empty));
 }
 
-export function show() { update(); }
-
 const FINISH = {stop: "done", length: "length", tool_calls: "tool call", disconnect: "client left", cancel: "cancelled",
   error: "error", abort: "cancelled"};
 
@@ -91,7 +93,7 @@ function lastRow(m, key) {
   return (m.requests || []).find((r) => typeof r[key] === "number");
 }
 
-export function update() {
+function updateDetails() {
   const m = S.metrics;
   if (!m || !el.decode) return;
   const live = m.live || {}, hist = m.history || {}, hw = m.hardware || {}, st = m.hardware_static || {};
@@ -214,7 +216,7 @@ export function update() {
   }
 
   // --- requests
-  const rows = m.requests || [];
+  const rows = (m.requests || []).slice(0, all ? undefined : 12);
   const hits = rows.some((r) => typeof r.hit_rate === "number");
   el.hitHead.hidden = !hits;
   clear(el.tbody);

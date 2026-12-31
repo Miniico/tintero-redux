@@ -84,3 +84,20 @@ build-vision.bat
 
 # Local automatic installer environment and generated profile
 /.tintero/
+
+# Redux local runtime and private workspace state
+/company-data/
+/company-runtimes/
+/company-vendor/
+/local-projects.json
+/integrations.json
+/*.local.json
+/coding-*.json
+/serve/web/activity-*.js
+/serve/web/project-*.js
+!/serve/web/project-index.js
+!/serve/web/project-activity-index.js
+/desktop/*.exe
+/desktop/*.dll
+/.env
+/.env.*

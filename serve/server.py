@@ -2675,6 +2675,8 @@ class Service:
         self.mcp = None                                  # serve/mcp.py's McpHub when MCP servers are configured
         self.config_path = None                          # the run config (a context change is saved into it)
         self.runtime_config: dict | None = None          # allowlisted safe config summary for GET /metrics
+        self.performance_profiles = {}
+        self.performance_profile = None
         self._config_lock = threading.Lock()             # serialize context and thinking budget writes
         self.model_label = None                          # what runs, as users see it: "MiniMax M3.1 · Maya-XS"
         self.trained_context = None                      # what the model was trained for (its GGUF): the slider's top
@@ -3002,22 +3004,29 @@ class Service:
                 "kv_resident": info.get("kv_resident") or 0,
                 "kv_ram_gb": None,
                 "vram_gb": info.get("vram_gb"), "vram_slots": info.get("vram_slots"), "reload": reload,
-                "load_s": getattr(self.engine, "load_s", None)}   # (the engine's last load: what a reload takes here)
+                "load_s": getattr(self.engine, "load_s", None),
+                "performance_profile": self.performance_profile,
+                "performance_profiles": list(self.performance_profiles)}
 
-    def set_context(self, n: int) -> dict:
+    def set_context(self, n: int, performance_profile=None) -> dict:
         """Reload the engine with an n-token context (the dashboard's Context size), on a thread: after the request in
         flight; new requests get a 503 meanwhile.  A start that fails (the context does not fit) puts the old one back;
         a good one is saved into the run config, so the next start keeps it."""
         lim = self.context_limits()
         if not lim["min"] <= n <= lim["max"]:
             raise ValueError(f"the context must be between {lim['min']} and {lim['max']} tokens")
+        if performance_profile is not None and (
+                not isinstance(performance_profile, str) or performance_profile not in self.performance_profiles):
+            raise ValueError("Selecciona un perfil de rendimiento válido.")
         with self.status_lock:
             if self.reload and self.reload.get("state") in ("waiting", "running"):
                 raise ValueError("the model is already reloading")
             self.reload = {"state": "waiting", "from": self.engine.max_context, "to": n, "started": time.time(),
                            "error": None}
+            if performance_profile is not None:
+                self.reload["performance_profile"] = performance_profile
             reload = dict(self.reload)
-        threading.Thread(target=self._reload, args=(reload["from"], n), daemon=True).start()
+        threading.Thread(target=self._reload, args=(reload["from"], n, performance_profile), daemon=True).start()
         return reload
 
     def _restart_with(self, n: int, cache_slots: int):
@@ -3029,7 +3038,7 @@ class Service:
             time.sleep(float(os.environ.get("MAYA_MOCK_RELOAD_S", "2")))
             self.engine.max_context = n
 
-    def _reload(self, old: int, n: int):
+    def _reload(self, old: int, n: int, performance_profile=None):
         with self.fifo:                                  # the request in flight finishes first
             with self.status_lock:
                 self.reload["state"] = "running"
@@ -3041,12 +3050,18 @@ class Service:
             info = getattr(self.engine, "info", {}) or {}
             host_park = int(info.get("slot_park_mib", 0) or 0) > 0
             cache_slots = int(info.get("cache_slots", 1)) if info.get("engine_kind") == "ik2" and not host_park else 1
+            previous_spawn = self.engine.spawn if performance_profile is not None else None
+            if previous_spawn is not None:
+                refreshed = {**(previous_spawn[4] or os.environ), **self.performance_profiles[performance_profile]}
+                self.engine.spawn = (*previous_spawn[:4], refreshed)
             try:
                 self._restart_with(n, cache_slots)
                 self.engine.load_s = round(time.time() - t0, 1)
             except Exception as e:  # noqa: BLE001 - any failed start: put the old context back
                 err = f"the engine did not start with a {n}-token context ({e})"
                 print(f"[tintero] {err}; starting it again with {old} ...", flush=True)
+                if previous_spawn is not None:
+                    self.engine.spawn = previous_spawn
                 try:
                     self._restart_with(old, cache_slots)
                 except Exception as e2:  # noqa: BLE001
@@ -3055,13 +3070,20 @@ class Service:
             if places != self.fifo.capacity:
                 self.fifo.set_capacity(places)
             if err is None:
-                self._save_context(n * cache_slots)
+                self.unloaded = False
+                if performance_profile is not None:
+                    self._save_context(n * cache_slots, performance_profile)
+                    self.performance_profile = performance_profile
+                    if self.runtime_config is not None:
+                        self.runtime_config["env"] = safe_runtime_env(self.engine.spawn[4])
+                else:
+                    self._save_context(n * cache_slots)
                 print(f"[tintero] the model runs with a {n}-token context now", flush=True)
             with self.status_lock:
                 self.reload.update(state="failed" if err else "done", error=err, ended=time.time(),
                                    context=self.engine.max_context)
 
-    def _save_context(self, n: int):
+    def _save_context(self, n: int, performance_profile=None):
         """--max-context in the run config (its other keys as they are), so the next start keeps the new size."""
         if not self.config_path:
             return
@@ -3075,6 +3097,9 @@ class Service:
                 else:
                     args += ["--max-context", str(int(n))]
                 cfg["args"] = args
+                if performance_profile is not None:
+                    cfg["env"] = {**cfg.get("env", {}), **self.performance_profiles[performance_profile]}
+                    cfg["performance_profile"] = performance_profile
                 tmp = p.with_name(p.name + ".tmp")
                 tmp.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
                 os.replace(tmp, p)
@@ -3619,7 +3644,11 @@ class Service:
         kw = {k: v for k, v in kw.items() if k != "_force_tool"}
         if req.get("strata_mcp") is True and self.mcp is not None:
             own = {t.get("name") for t in tools or []}
-            tools = (tools or []) + self.mcp.template_tools(exclude=own) or None
+            extra = self.mcp.template_tools(exclude=own)
+            tools = (tools or []) + extra or None
+            if os.environ.get("TINTERO_COMPACT_MCP") == "1":
+                from serve.compact_mcp import add_guidance
+                messages = add_guidance(messages, extra)
         if self.default_effort and "reasoning_effort" not in kw and "enable_thinking" not in kw:
             kw = {**kw, **effort_kwargs(self.default_effort)}
         return messages, tools, kw
@@ -4568,6 +4597,8 @@ class Service:
                         "projection": (sampling or {}).get("experimental_speed_projection") is not False
                         if loaded else None,
                         "time": started, "duration_s": round(time.time() - started, 1), "finish": finish,
+                        "first_token_s": round(max(0.0, my_first - started), 3) if my_first is not None else None,
+                        "model": self.model,
                         "api": (sampling or {}).get("_api"),
                         "prefill_tok_s": round((len(ids) - (last.get("reused") or 0)) / (last["prompt_ms"] / 1000), 1)
                         if last.get("prompt_ms") and len(ids) > (last.get("reused") or 0) else None,
@@ -4701,7 +4732,7 @@ def _debug_req(api, req, messages, tools, max_new, thinking, prompt_tokens):
 
 # ------------------------------------------------------------------------------------------------ MCP tool loop
 def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new, max_req, sampling, cancel,
-                 mcp_names, media_stream=None):
+                 mcp_names, media_stream=None, company_space=None):
     """Service.run with the MCP tools executed here: the model writes a call to an MCP tool, the server runs it, adds
     the call and its result to the conversation and lets the model continue - up to `max_rounds` times.  Yields what
     Service.run yields (text, thinking, the request's own tool calls) plus ("mcp", {...}) for the tool activity, and
@@ -4748,7 +4779,8 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         results = []
         for c in calls:
             s, tool = hub.routes().get(c.name, (None, c.name))
-            yield "mcp", {"event": "call", "id": c.id, "name": c.name, "server": s.name if s else None,
+            provider = s.name if s else ("cloudflare" if c.name == "cloudflare__list_resources" else None)
+            yield "mcp", {"event": "call", "id": c.id, "name": c.name, "server": provider,
                           "tool": tool, "arguments": c.arguments, "round": rounds}
             # The call runs on a thread while this generator keeps yielding heartbeats: they reach the client as
             # keep-alives, which is how a client that went away (the web app's Stop) is noticed during a slow tool.
@@ -4756,7 +4788,14 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
 
             def work(c=c, box=box):
                 try:
-                    box["r"] = hub.call(c.name, c.arguments, cancel)
+                    if cancel.is_set():
+                        return
+                    if sampling.get("company_scope") is True or sampling.get("company_project"):
+                        from serve.company_tools import run_tool
+                        box["r"] = run_tool(hub, c.name, c.arguments, sampling.get("company_project"),
+                                            sampling.get("company_remote") is True, cancel, company_space)
+                    else:
+                        box["r"] = hub.call(c.name, c.arguments, cancel)
                 except McpCancelled:
                     box["cancelled"] = True
             worker = threading.Thread(target=work, daemon=True)
@@ -5127,6 +5166,9 @@ def parse_cors_origins(value) -> list[str]:
 
 
 def make_handler(svc: Service):
+    company_graph = None
+    company_graph_lock = threading.Lock()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
         answer_started = False                              # a malformed request's 400 only replaces an answer not begun
@@ -5463,6 +5505,11 @@ def make_handler(svc: Service):
                 if self._authorized():
                     self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
                 return
+            if path == "/api/local-projects":
+                if self._authorized() and self._local_workspace_ok():
+                    from serve.local_workspace import operation
+                    self._json(200, operation("list_projects", {}))
+                return
             if path == "/health":
                 # the run config's recommended settings: the web app's Chat defaults until its user picks their own
                 rec = {k: v for k, v in svc.sampling_defaults.items() if k in ("temperature", "top_p", "top_k", "min_p")}
@@ -5650,6 +5697,56 @@ def make_handler(svc: Service):
                         return
                     self._json(200, out)
                     return
+                if path == "/api/local-projects":
+                    if not self._local_workspace_ok() or not self._own_page("local projects"):
+                        return
+                    try:
+                        from serve.local_workspace import operation
+                        request = json.loads(self._body() or b"{}")
+                        if not isinstance(request, dict):
+                            raise ValueError("Solicitud inválida")
+                        self._json(200, operation(request.get("op"), request))
+                    except (ValueError, KeyError, TypeError, OSError) as exc:
+                        self._json(400, {"error": {"message": str(exc)}})
+                    return
+                if path == "/api/company/run":
+                    if not self._local_workspace_ok() or not self._own_page("company runs"):
+                        return
+                    try:
+                        self._company_run()
+                    except (ValueError, KeyError, TypeError, OSError, ImportError) as exc:
+                        self._json(400, {"error": {"message": str(exc)}})
+                    return
+                if path == "/api/company/git":
+                    if not self._local_workspace_ok() or not self._own_page("company Git"):
+                        return
+                    try:
+                        from serve.company_git import operation
+                        request = json.loads(self._body() or b"{}")
+                        if not isinstance(request, dict):
+                            raise ValueError("Solicitud inválida")
+                        if request.get("op") == "approve" and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                            self._json(403, {"error": {"message": "Autoriza el commit desde el navegador local de Tintero"}})
+                            return
+                        self._json(200, operation(request.get("op"), request))
+                    except (ValueError, KeyError, TypeError, OSError) as exc:
+                        self._json(400, {"error": {"message": str(exc)}})
+                    return
+                if path == "/api/company/approvals":
+                    if not self._local_workspace_ok() or not self._own_page("company approvals"):
+                        return
+                    try:
+                        from serve.company_workspaces import operation
+                        request = json.loads(self._body() or b"{}")
+                        if not isinstance(request, dict):
+                            raise ValueError("Solicitud inválida.")
+                        if request.get("op") in ("approve", "archive", "restore") and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                            self._json(403, {"error": {"message": "Gestiona la propuesta desde la interfaz local de Empresa."}})
+                            return
+                        self._json(200, operation(request))
+                    except (ValueError, KeyError, TypeError, OSError) as exc:
+                        self._json(400, {"error": {"message": str(exc)}})
+                    return
                 raw_ = self._body()
                 turn_mark("body")
                 if path not in ("/tokenize", "/detokenize", "/v1/chat/completions", "/v1/responses", "/v1/messages"):
@@ -5740,6 +5837,39 @@ def make_handler(svc: Service):
             props["ablate"] = svc.ablate_state()
             self._json(200, props)
 
+        def _company_run(self):
+            nonlocal company_graph
+            body = json.loads(self._body() or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("Solicitud inválida.")
+            if (body.get("op") in ("save_profile", "project_goal", "memory_save", "memory_delete", "memory_review", "memory_dismiss")
+                    and self.headers.get("Origin") != "http://" + self.headers.get("Host", "")):
+                self._json(403, {"error": {"message": "Guarda los cambios desde la interfaz local de Empresa."}})
+                return
+            if company_graph is None:
+                with company_graph_lock:
+                    if company_graph is None:
+                        vendor = str(ROOT / "company-vendor")
+                        if vendor not in sys.path:
+                            sys.path.append(vendor)
+                        from serve.company_graph import CompanyGraph
+                        port = self.server.server_address[1]
+                        company_graph = CompanyGraph(f"http://127.0.0.1:{port}", svc.api_key, ROOT / "company-data")
+            places = int(getattr(svc.engine, "info", {}).get("active_slots") or getattr(svc.engine, "multi", 0) or 1)
+            self._json(200, company_graph.operation(body, svc.model, places))
+
+        def _local_workspace_ok(self):
+            host = self.headers.get("Host", "").lower()
+            local_host = host.split(":")[0] in ("localhost", "127.0.0.1") or host.startswith("[::1]")
+            try:
+                local_peer = ipaddress.ip_address(self.client_address[0]).is_loopback
+            except ValueError:
+                local_peer = False
+            if not local_host or not local_peer:
+                self._json(403, {"error": {"message": "El panel solo está disponible localmente"}})
+                return False
+            return not self._foreign_page()
+
         def _own_page(self, what) -> bool:
             """Only JSON (a form or a "simple" cross-site request can't send it without a CORS preflight, which this
             server grants only to the config's cors_origins and only on /v1/*) and no foreign Origin: a web page
@@ -5761,7 +5891,7 @@ def make_handler(svc: Service):
             try:
                 req = json.loads(body or b"{}")
                 n = int(req.get("max_context")) if isinstance(req, dict) else 0
-                reload = svc.set_context(n)
+                reload = svc.set_context(n, req.get("performance_profile") if isinstance(req, dict) else None)
             except (TypeError, ValueError) as e:
                 self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
                 return
@@ -5881,14 +6011,47 @@ def make_handler(svc: Service):
             max_new = int(req.get("max_completion_tokens") or req.get("max_tokens") or 0)   # 0/-1: the rest
             use_mcp = req.get("strata_mcp") is True and svc.mcp is not None      # the web app's opt-in (serve/mcp.py)
             own = {t.get("name") for t in tools or []}
+            project = req.get("company_project")
+            company = req.get("company_scope") is True or project is not None
+            remote = company and req.get("company_remote") is True
+            company_space = None
+            if company:
+                from serve.local_workspace import root
+                if not self._local_workspace_ok():
+                    return
+                if (project is not None and not isinstance(project, str)) or not use_mcp or tools:
+                    raise ValueError("Selecciona un proyecto local y activa las herramientas de Empresa")
+                if project:
+                    root(project)
+                workspace_token = self.headers.get("X-Tintero-Company-Workspace")
+                if workspace_token:
+                    from serve.company_workspaces import authorized_space
+                    company_space = authorized_space(workspace_token, project)
             if use_mcp:
                 if not self._own_page("MCP tools can be used"):   # tools run with the user's rights on this PC
                     return
-                svc.mcp.wait(10)                                  # servers still starting (only right after start)
-                extra = svc.mcp.template_tools(exclude=own)       # the request's own tools win a name clash
+                svc.mcp.wait(10, {"workspace"} if company and not remote else None)
+                if company:
+                    from serve.company_tools import tools_for
+                    extra = tools_for(svc.mcp, project, remote, company_space)
+                    if not extra and project:
+                        raise ValueError("Las herramientas de Empresa no están listas")
+                    if remote and not any(t["name"].startswith(("github__", "cloudflare__")) for t in extra):
+                        notice = ("GitHub y Cloudflare no están disponibles en esta petición. "
+                                  "Continúa con la conversación y los datos locales. Indica la limitación "
+                                  "si la petición requiere una consulta remota.")
+                        if messages and messages[0].get("role") == "system" and isinstance(messages[0].get("content"), str):
+                            messages[0] = {**messages[0], "content": messages[0]["content"] + "\n\n" + notice}
+                        else:
+                            messages.insert(0, {"role": "system", "content": notice})
+                else:
+                    extra = svc.mcp.template_tools(exclude=own)  # client tools win a name clash
                 use_mcp = bool(extra)
                 tools = (tools or []) + extra or None
-            self._chat(req, messages, tools, kw, max_new, {t["name"] for t in extra} if use_mcp else None)
+                if os.environ.get("TINTERO_COMPACT_MCP") == "1":
+                    from serve.compact_mcp import add_guidance
+                    messages = add_guidance(messages, extra)
+            self._chat(req, messages, tools, kw, max_new, {t["name"] for t in extra} if use_mcp else None, company_space)
 
         def _anthropic(self, req):
             if svc.live_lora is not None:
@@ -5929,7 +6092,7 @@ def make_handler(svc: Service):
             self.wfile.write(b": keep-alive\n\n")
             self.wfile.flush()
 
-        def _chat(self, req, messages, tools, kw, max_req, mcp_names=None):
+        def _chat(self, req, messages, tools, kw, max_req, mcp_names=None, company_space=None):
             anthropic = req["_api"] == "anthropic"
             stream = req.get("stream")
             cancel = threading.Event()
@@ -5952,7 +6115,7 @@ def make_handler(svc: Service):
                     items = anthropic_events(svc, req, ids, thinking, tools, max_new, cancel)
                 else:
                     run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req,
-                                       cancel, mcp_names, media_stream) if mcp_names else None
+                                       cancel, mcp_names, media_stream, company_space) if mcp_names else None
                     items = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run)
                 # Signal a failed write before closing the generator, so it drains a cancelled engine call.
                 with contextlib.closing(items):
@@ -6658,6 +6821,9 @@ def main(argv=None) -> int:
         telemetry.HIP_BIN_DIRS = [d for d in cfg.get("lib_dirs") or [] if Path(d).is_dir()]
     if a.config:
         svc.config_path = str(Path(a.config).resolve())
+    if a.engine == "tintero" and getattr(svc.template, "qwen4", False):
+        svc.performance_profiles = cfg.get("qwen_performance_profiles") or {}
+        svc.performance_profile = cfg.get("performance_profile")
     svc.runtime_config = {
         "backend": cfg.get("backend") or ("mock" if a.engine == "mock" else None),
         "preset_name": Path(a.config).name if a.config else None,
