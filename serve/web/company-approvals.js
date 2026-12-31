@@ -1,5 +1,6 @@
 import {api, h} from "./lib.js";
 import {render as markdown} from "./md.js";
+import {bilingual, t} from "./i18n.js";
 
 const request = (op, fields = {}) => api("api/company/approvals", {method: "POST", body: {op, ...fields}});
 const states = {editing: "En preparación", empty: "Sin cambios", pending: "Pendiente de commit",
@@ -19,9 +20,18 @@ function renderChecks(items) {
   }));
 }
 
-function renderDiff(patch) {
+function renderDiff(patch, comment) {
+  let inHunk = false;
   return h("pre", {class: "project-text company-git-diff"},
-    ...patch.split("\n").map(line => h("span", {dataset: {line: line[0] || ""}}, line + "\n")));
+    ...patch.split("\n").map((line, index) => {
+      if (line.startsWith("diff --git ")) inHunk = false;
+      if (line.startsWith("@@ ")) inHunk = true;
+      const code = h("span", {dataset: {line: line[0] || ""}}, line + "\n");
+      if (!comment || !inHunk || !["+", "-", " "].includes(line[0])) return code;
+      return h("span", {class: "redux-diff-line"},
+        h("button", {type: "button", class: "redux-comment-line", "aria-label": `Comentar fila ${index + 1} del diff`,
+          onclick: () => comment(index, line)}, "+"), code);
+    }));
 }
 
 export async function openApprovals(personFor, initialId = "") {
@@ -66,7 +76,8 @@ export async function openApprovals(personFor, initialId = "") {
     const shared = item.jointReview;
     const combined = shared?.combined;
     const complete = !shared || (shared.state === "done" && combined?.state === "tested" && combined.passed);
-    let action = item.archived || !item.functional || !complete ? ""
+    const canComment = !phase && !item.archived && item.state === "pending";
+    let action = item.archived || item.comments?.length || !item.functional || !complete ? ""
       : item.state === "pending" ? "commit" : item.state === "committed" && item.github ? "push" : "";
     if (phase) action = phase;
     if (item.approval && phase) {
@@ -136,12 +147,77 @@ export async function openApprovals(personFor, initialId = "") {
           (shared.state === "reviewing" ? "Inés está combinando y probando las propuestas." : "Pendiente de revisión antes de autorizar."))),
       item.checks?.length && h("section", null, h("h4", null, "Pruebas de esta propuesta"), renderChecks(item.checks)),
       item.patch && h("section", null, h("h4", null, "Diff · " + item.paths.length + (item.paths.length === 1 ? " archivo" : " archivos")),
-        renderDiff(item.patch)),
+        renderDiff(item.patch, canComment ? (index, line) => addComment(item, index, line) : null)),
+      item.comments?.length && h("section", {class: "redux-diff-comments"}, h("h4", null, "Comentarios del diff"),
+        ...item.comments.map(note => h("article", null, h("code", null, `${note.path}:${note.line}`),
+          h("p", null, note.text), canComment && h("button", {type: "button", class: "btn small",
+            onclick: () => saveComment(item, "dismiss_comment", {comment: note.id})}, "Cerrar comentario"))),
+        canComment && h("button", {type: "button", class: "btn primary", onclick: () => sendReview(item)},
+          bilingual("Devolver revisión a ", "Send feedback to ") + personFor(item.employee).name)),
+      item.webPreview && !phase && h("section", null, h("button", {type: "button", class: "btn small",
+        onclick: event => viewPage(item, event.currentTarget.parentElement)}, "Vista previa web")),
       item.pushError && h("p", {class: "company-status"}, item.pushError),
       actions);
     if (phase) status.textContent = phase === "commit"
       ? "La autorización creará el commit en la copia de la propuesta."
       : "La autorización enviará este commit a la rama indicada.";
+  }
+
+  function addComment(item, index, line) {
+    detail.querySelector(".redux-comment-form")?.remove();
+    const input = h("textarea", {required: true, maxlength: 280, rows: 3, "aria-label": "Comentario de revisión"});
+    const form = h("form", {class: "company-form redux-comment-form", onsubmit: event => {
+      event.preventDefault();
+      saveComment(item, "comment", {line: index, text: input.value});
+    }}, h("code", null, line.slice(0, 180)), input,
+    h("button", {type: "submit", class: "btn primary"}, "Guardar comentario"),
+    h("button", {type: "button", class: "btn small", onclick: () => form.remove()}, "Cancelar"));
+    detail.append(form);
+    input.focus();
+  }
+
+  async function saveComment(item, op, fields) {
+    if (busy) return;
+    busy = true;
+    let failure;
+    try { await request(op, {id: item.id, tree: item.tree, ...fields}); }
+    catch (error) { failure = error.message; }
+    finally { busy = false; }
+    await openItem(item.id);
+    if (failure) status.textContent = failure;
+  }
+
+  async function sendReview(item) {
+    if (busy) return;
+    busy = close.disabled = refresh.disabled = true;
+    for (const button of detail.querySelectorAll("button")) button.disabled = true;
+    const id = crypto.randomUUID();
+    const review = (op, fields = {}) => api("api/company/run", {method: "POST", body: {op, id, ...fields}});
+    let proposal, message;
+    try {
+      let response = await review("reply_review", {workspace: item.id});
+      while (["running", "stopping"].includes(response.status)) {
+        status.textContent = response.state || "Revisando el diff en una copia separada…";
+        await new Promise(resolve => setTimeout(resolve, 1400));
+        response = await review("status");
+      }
+      proposal = response.tasks?.find(task => task.proposal)?.proposal;
+      message = proposal ? t("La revisión está en una propuesta nueva.") : response.state;
+    } catch (error) { message = error.message; }
+    finally { busy = close.disabled = refresh.disabled = false; }
+    if (proposal) selected = proposal;
+    await refreshList();
+    status.textContent = message || "";
+  }
+
+  async function viewPage(item, section) {
+    section.replaceChildren(h("p", null, "Cargando vista previa…"));
+    try {
+      const page = await request("web_preview", {id: item.id});
+      section.replaceChildren(h("h4", null, bilingual("Vista previa estática · ", "Static preview · ") + page.path),
+        h("iframe", {class: "redux-web-preview", title: "Vista previa estática", sandbox: "", referrerpolicy: "no-referrer",
+          srcdoc: page.html}));
+    } catch (error) { section.replaceChildren(h("p", {role: "status"}, error.message)); }
   }
 
   async function runCheck(id, kind, repeat = false) {

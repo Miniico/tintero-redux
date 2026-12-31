@@ -317,3 +317,9 @@ dialog.company-git { border-color: var(--rule); border-radius: 14px; box-shadow:
   .dash-heading { align-items: flex-start; }
   .studio-section-head { flex-wrap: wrap; }
 }
+.redux-web-preview { display: block; width: 100%; min-height: 320px; border: 1px solid var(--rule-light); border-radius: 8px; background: #fff; color-scheme: light; }
+.redux-diff-line { display: flex; align-items: flex-start; gap: .55rem; }
+.redux-comment-line { padding: 0 .45rem; line-height: inherit; color: var(--ink); background: var(--surface-raised); border: 0; border-radius: 3px; cursor: pointer; }
+.redux-diff-comments article { padding: .65rem 0; border-bottom: 1px solid var(--rule-light); }
+.redux-comment-form textarea { width: 100%; }
+.redux-benchmark { margin-top: 1rem; }

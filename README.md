@@ -1,21 +1,22 @@
-<img src="serve/web/redux-icon-192.png" width="72" height="72" alt="Logo de Tintero Redux">
+<img src="serve/web/redux-icon-192.png" width="72" height="72" alt="Tintero Redux logo">
 
 # Tintero Redux
 
-**Tu equipo de IA local.** Redux es un fork comunitario de Tintero. Reúne conversaciones, proyectos, agentes y revisiones de código en un estudio de escritorio con una oficina pixel art y un monitor del modelo local.
+**Your local AI team.** Redux is a community fork of Tintero. It brings conversations, projects, agents, and code review into a desktop studio with a pixel-art office and a local model dashboard.
 
-- **Estudio.** Inés coordina el trabajo, los agentes pueden trabajar en paralelo y los encargos interrumpidos se pueden retomar.
-- **Proyectos.** Memoria revisable, reuniones con acta descargable, tablero y copias de trabajo separadas.
-- **Buzón.** Revisión de diffs, conflictos y pruebas. Commit y push requieren autorizaciones separadas.
-- **Monitor.** Actividad del modelo, pantalla de rendimiento y estadísticas locales.
+- **Studio.** Inés coordinates agents that can work in parallel and resume interrupted assignments.
+- **Projects.** An editable project memory, downloadable meeting minutes, a board, and separate working copies. The context map surfaces relevant files and agreements with source locations and token counts.
+- **Approvals.** Review diffs, leave inline feedback, and preview static web changes. Commit and push each require explicit approval.
+- **Monitor.** Track model activity and compare performance profiles with repeatable code tests.
+- **Language.** Choose English or Spanish in Settings.
 
-El motor y la base de este proyecto son obra de **Sergio** ([GodGMN en GitHub](https://github.com/GodGMN) · [@SergioGMN en X](https://x.com/SergioGMN)) y [los colaboradores de Tintero](https://github.com/GodGMN/tintero/graphs/contributors). Gracias por crear y compartir [Tintero](https://github.com/GodGMN/tintero). Esta edición se desarrolló por separado. La [licencia MIT original](LICENSE) y los avisos de terceros se conservan.
+The engine and foundation of this project were built by **Sergio** ([GodGMN on GitHub](https://github.com/GodGMN) · [@SergioGMN on X](https://x.com/SergioGMN)) and the [Tintero contributors](https://github.com/GodGMN/tintero/graphs/contributors). Thank you for creating and sharing [Tintero](https://github.com/GodGMN/tintero). Redux is developed independently and retains the [original MIT license](LICENSE) and third-party notices.
 
-[Instalación de Redux y créditos del arte](docs/REDUX.md)
+[Windows downloads](https://github.com/Miniico/tintero-redux/releases) · [Redux installation and artwork credits](docs/REDUX.md)
 
 ---
 
-## Documentación de Tintero
+## Tintero documentation
 
 <h1><picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/tintero-wordmark-dark.png">

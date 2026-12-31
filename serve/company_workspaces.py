@@ -106,7 +106,7 @@ def checkout(meta):
     return repo
 
 
-def prepare(base, run, task, employee, title):
+def prepare(base, run, task, employee, title, *, revision=None):
     key = hashlib.sha256((run + "/" + task).encode()).hexdigest()[:32]
     with workspace_lock(key):
         folder = directory(key)
@@ -132,6 +132,20 @@ def prepare(base, run, task, employee, title):
             git(clone, "remote", "remove", "origin")
         meta = {**base, "id": key, "runId": run, "taskId": task, "employee": employee, "title": title[:180],
                 "branch": branch, "state": "editing", "createdAt": int(time.time() * 1000), "edits": 0}
+        if revision:
+            if git(clone, "write-tree").strip() != revision["tree"]:
+                if git(clone, "status", "--porcelain").strip():
+                    raise ValueError("La copia de revisión ya contiene cambios distintos de la propuesta.")
+                patch_file = folder / "review.patch"
+                try:
+                    patch_file.write_bytes(revision["patch"].encode("utf-8"))
+                    git(clone, "apply", "--index", "--whitespace=nowarn", patch_file.as_posix())
+                finally:
+                    patch_file.unlink(missing_ok=True)
+            if git(clone, "write-tree").strip() != revision["tree"]:
+                raise ValueError("La copia de revisión no coincide con el diff comentado.")
+            meta["revisionOf"] = revision["id"]
+            meta["revisionTree"] = revision["tree"]
         save(meta)
         return meta
 
@@ -349,6 +363,11 @@ def finish(key):
             if not patch or len(patch) > company_git.MAX_PATCH or re.search(r"(?m)^(Binary files .* differ|GIT binary patch)$", patch):
                 raise ValueError("La propuesta debe caber en el diff de revisión y contener solo cambios de texto.")
             tree = git(repo, "write-tree").strip()
+            if tree == meta.get("revisionTree"):
+                meta["state"] = "empty"
+                with project_lock(meta["source"]):
+                    save(meta)
+                return meta
             results = checks(repo, paths)
             suites = company_functional.run_suite(git, repo, tree)
             meta.update(state="pending", paths=paths, patch=patch, tree=tree, checks=results + suites, functional=True,
@@ -367,11 +386,14 @@ def store_delivery(key, report):
 
 def public(meta, *, details=False):
     keys = ("id", "runId", "project", "employee", "title", "branch", "baseBranch", "base", "state", "createdAt",
-            "paths", "commit", "checks", "message", "pushError", "archived", "functional")
+            "paths", "commit", "checks", "message", "pushError", "archived", "functional", "revisionOf")
     result = {key: meta[key] for key in keys if key in meta}
     if details:
         result["patch"] = meta.get("patch", "")
         result["workspace"] = str(directory(meta["id"]) / "repo")
+        result["tree"] = meta.get("tree")
+        result["comments"] = meta.get("comments", [])
+        result["webPreview"] = any(path.lower().endswith((".html", ".htm", ".css")) for path in meta.get("paths", []))
     return result
 
 
@@ -522,6 +544,40 @@ def recover_commit(meta):
             save(meta)
 
 
+def diff_anchor(patch, index):
+    path = None
+    before = after = None
+    for offset, line in enumerate(patch.split("\n")):
+        if line.startswith("diff --git "):
+            before = after = None
+            path = None
+        if before is None and line.startswith("+++ "):
+            path = line[4:].removeprefix("b/")
+        hunk = re.match(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+        if hunk:
+            before, after = map(int, hunk.groups())
+        elif before is not None and line[:1] in ("+", "-", " "):
+            if offset == index:
+                return {"path": path, "line": before if line[0] == "-" else after, "side": line[0], "excerpt": line[1:241]}
+            before += line[0] != "+"
+            after += line[0] != "-"
+    raise ValueError("Selecciona una línea del diff.")
+
+
+def revision_request(key):
+    with workspace_lock(key):
+        meta = load(key)
+        comments = meta.get("comments", [])
+        if meta["state"] != "pending" or meta.get("archived") or not comments:
+            raise ValueError("Selecciona una propuesta activa que tenga comentarios.")
+        verify(checkout(meta), meta, "commit")
+        instructions = ["Revisa tu propuesta en la nueva copia aislada, que parte del diff comentado. "
+                        "Corrige los comentarios del usuario. Mantén el resto de la propuesta."]
+        instructions.extend(f"{comment['path']}:{comment['line']} · {comment['text']}" for comment in comments)
+        return {**{field: meta[field] for field in ("id", "project", "employee", "source", "base", "baseBranch", "patch", "tree")},
+                "prompt": "\n".join(instructions)}
+
+
 def operation(body):
     op = body.get("op")
     if op == "list":
@@ -551,6 +607,26 @@ def operation(body):
     with workspace_lock(key), project_lock(meta["source"]):
         meta = load(key)
         recover_commit(meta)
+        if op == "web_preview":
+            from serve.company_web_preview import preview
+            if meta["state"] not in ("pending", "committed", "pushed"):
+                raise ValueError("La propuesta todavía no tiene una vista previa.")
+            return preview(checkout(meta), meta.get("paths", []))
+        if op in ("comment", "dismiss_comment"):
+            if meta["state"] != "pending" or meta.get("archived") or body.get("tree") != meta.get("tree"):
+                raise ValueError("El diff cambió o dejó de estar abierto a revisión.")
+            comments = meta.get("comments", [])
+            if op == "comment":
+                index, note = body.get("line"), body.get("text")
+                if type(index) is not int or not isinstance(note, str) or not 1 <= len(note.strip()) <= 280 or len(comments) >= 8:
+                    raise ValueError("Escribe un comentario de hasta 280 caracteres. Máximo de 8 comentarios abiertos.")
+                anchor = diff_anchor(meta["patch"], index)
+                comments = [*comments, {**anchor, "id": secrets.token_hex(8), "diffLine": index, "text": note.strip()}]
+            else:
+                comments = [comment for comment in comments if comment["id"] != body.get("comment")]
+            meta["comments"] = comments
+            save(meta)
+            return public(meta, details=True)
         if op == "detail":
             try:
                 _, _, destination = source_and_destination(meta)
@@ -568,6 +644,8 @@ def operation(body):
             raise ValueError("Operación de aprobación desconocida.")
         if meta.get("archived"):
             raise ValueError("Restaura la propuesta antes de aprobarla.")
+        if meta.get("comments"):
+            raise ValueError("Atiende o cierra los comentarios del diff antes de autorizar.")
         action = body.get("action")
         ticket = None
         token = body.get("approval")

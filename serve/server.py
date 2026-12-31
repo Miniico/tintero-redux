@@ -33,6 +33,7 @@ import queue
 import shutil
 import signal
 import socket
+import sqlite3
 import re
 import subprocess
 import struct
@@ -3008,7 +3009,7 @@ class Service:
                 "performance_profile": self.performance_profile,
                 "performance_profiles": list(self.performance_profiles)}
 
-    def set_context(self, n: int, performance_profile=None) -> dict:
+    def set_context(self, n: int, performance_profile=None, *, persist=True) -> dict:
         """Reload the engine with an n-token context (the dashboard's Context size), on a thread: after the request in
         flight; new requests get a 503 meanwhile.  A start that fails (the context does not fit) puts the old one back;
         a good one is saved into the run config, so the next start keeps it."""
@@ -3026,7 +3027,7 @@ class Service:
             if performance_profile is not None:
                 self.reload["performance_profile"] = performance_profile
             reload = dict(self.reload)
-        threading.Thread(target=self._reload, args=(reload["from"], n, performance_profile), daemon=True).start()
+        threading.Thread(target=self._reload, args=(reload["from"], n, performance_profile, persist), daemon=True).start()
         return reload
 
     def _restart_with(self, n: int, cache_slots: int):
@@ -3038,7 +3039,7 @@ class Service:
             time.sleep(float(os.environ.get("MAYA_MOCK_RELOAD_S", "2")))
             self.engine.max_context = n
 
-    def _reload(self, old: int, n: int, performance_profile=None):
+    def _reload(self, old: int, n: int, performance_profile=None, persist=True):
         with self.fifo:                                  # the request in flight finishes first
             with self.status_lock:
                 self.reload["state"] = "running"
@@ -3072,11 +3073,12 @@ class Service:
             if err is None:
                 self.unloaded = False
                 if performance_profile is not None:
-                    self._save_context(n * cache_slots, performance_profile)
+                    if persist:
+                        self._save_context(n * cache_slots, performance_profile)
                     self.performance_profile = performance_profile
                     if self.runtime_config is not None:
                         self.runtime_config["env"] = safe_runtime_env(self.engine.spawn[4])
-                else:
+                elif persist:
                     self._save_context(n * cache_slots)
                 print(f"[tintero] the model runs with a {n}-token context now", flush=True)
             with self.status_lock:
@@ -5166,8 +5168,10 @@ def parse_cors_origins(value) -> list[str]:
 
 
 def make_handler(svc: Service):
+    from serve.redux_benchmark import Comparison
     company_graph = None
     company_graph_lock = threading.Lock()
+    benchmark = Comparison(svc, ROOT / "company-data" / "benchmark.json")
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
@@ -5673,6 +5677,24 @@ def make_handler(svc: Service):
                 return
             path = self.path.split("?")[0].rstrip("/")   # Claude Code posts /v1/messages?beta=true
             try:
+                if path == "/api/redux/benchmark":
+                    if not self._local_workspace_ok() or not self._own_page("local benchmarks"):
+                        return
+                    body = json.loads(self._body() or b"{}")
+                    if body.get("op") == "start":
+                        if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                            return self._fail(403, "invalid_request_error", "Inicia la comparación desde Monitor.")
+                        if company_graph and company_graph.running:
+                            raise ValueError("Espera a que terminen los encargos del Estudio.")
+                        self._json(200, benchmark.start(self.server.server_address[1]))
+                    else:
+                        self._json(200, benchmark.snapshot())
+                    return
+                if benchmark.token and path in ("/v1/chat/completions", "/v1/responses", "/v1/messages",
+                                                "/models/load", "/models/unload", "/api/context"):
+                    if not (path == "/v1/chat/completions" and self.client_address[0] == "127.0.0.1"
+                            and self.headers.get("X-Redux-Benchmark") == benchmark.token):
+                        return self._fail(409, "conflict", "Monitor está comparando los perfiles del modelo.")
                 if path in ("/v1/load_lora_adapter", "/v1/unload_lora_adapter"):
                     self._lora_admin(path == "/v1/load_lora_adapter")
                     return
@@ -5714,7 +5736,7 @@ def make_handler(svc: Service):
                         return
                     try:
                         self._company_run()
-                    except (ValueError, KeyError, TypeError, OSError, ImportError) as exc:
+                    except (ValueError, KeyError, TypeError, OSError, ImportError, sqlite3.Error) as exc:
                         self._json(400, {"error": {"message": str(exc)}})
                     return
                 if path == "/api/company/git":
@@ -5740,7 +5762,7 @@ def make_handler(svc: Service):
                         request = json.loads(self._body() or b"{}")
                         if not isinstance(request, dict):
                             raise ValueError("Solicitud inválida.")
-                        if request.get("op") in ("approve", "archive", "restore") and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                        if request.get("op") in ("approve", "archive", "restore", "comment", "dismiss_comment") and self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
                             self._json(403, {"error": {"message": "Gestiona la propuesta desde la interfaz local de Empresa."}})
                             return
                         self._json(200, operation(request))
@@ -5842,7 +5864,9 @@ def make_handler(svc: Service):
             body = json.loads(self._body() or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("Solicitud inválida.")
-            if (body.get("op") in ("save_profile", "project_goal", "memory_save", "memory_delete", "memory_review", "memory_dismiss")
+            if benchmark.token and body.get("op") in ("start", "resume", "recover", "retry", "reply_review", "review_proposal", "memory_review"):
+                return self._fail(409, "conflict", "Espera a que termine la comparación de Monitor.")
+            if (body.get("op") in ("save_profile", "project_goal", "memory_save", "memory_delete", "memory_review", "memory_dismiss", "reply_review")
                     and self.headers.get("Origin") != "http://" + self.headers.get("Host", "")):
                 self._json(403, {"error": {"message": "Guarda los cambios desde la interfaz local de Empresa."}})
                 return
@@ -5854,7 +5878,8 @@ def make_handler(svc: Service):
                             sys.path.append(vendor)
                         from serve.company_graph import CompanyGraph
                         port = self.server.server_address[1]
-                        company_graph = CompanyGraph(f"http://127.0.0.1:{port}", svc.api_key, ROOT / "company-data")
+                        company_graph = CompanyGraph(f"http://127.0.0.1:{port}", svc.api_key, ROOT / "company-data",
+                                                     count_tokens=lambda text: svc.tokenize({"content": text, "parse_special": False})["count"])
             places = int(getattr(svc.engine, "info", {}).get("active_slots") or getattr(svc.engine, "multi", 0) or 1)
             self._json(200, company_graph.operation(body, svc.model, places))
 

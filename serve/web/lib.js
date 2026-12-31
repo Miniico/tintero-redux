@@ -1,4 +1,5 @@
 // Shared helpers: the API key, requests to the server, DOM building, number formats and sparklines.
+import {t} from "./i18n.js";
 
 const KEY = "tintero.key";
 export const getKey = () => localStorage.getItem(KEY) || "";
@@ -41,12 +42,12 @@ export function h(tag, props, ...children) {
     for (const [k, v] of Object.entries(props)) {
       if (v === undefined || v === null || v === false) continue;
       if (k === "class") el.className = v;
-      else if (k === "text") el.textContent = v;
+      else if (k === "text") el.textContent = t(v);
       else if (k === "style") Object.assign(el.style, v);
       else if (k === "dataset") Object.assign(el.dataset, v);
       else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
       else if (v === true) el.setAttribute(k, "");
-      else el.setAttribute(k, v);
+      else el.setAttribute(k, ["title", "aria-label", "placeholder"].includes(k) ? t(v) : v);
     }
   }
   add(el, children);
@@ -56,11 +57,11 @@ function add(el, children) {
   for (const c of children) {
     if (c === undefined || c === null || c === false) continue;
     if (Array.isArray(c)) add(el, c);
-    else el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    else el.append(c instanceof Node ? c : document.createTextNode(t(String(c))));
   }
 }
 export const clear = (el) => { while (el.firstChild) el.firstChild.remove(); return el; };
-export const setText = (el, t) => { const s = t === undefined || t === null ? "" : String(t); if (el.textContent !== s) el.textContent = s; };
+export const setText = (el, value) => { const s = value == null ? "" : t(String(value)); if (el.textContent !== s) el.textContent = s; };
 
 export async function copy(text, button) {
   try {

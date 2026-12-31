@@ -1,5 +1,6 @@
 // Local server, API key, connections and updates.
 import {S, api, copy, ctx, emit, getKey, h, int, setKey, setText, tokens} from "./lib.js";
+import {changeLanguage, language} from "./i18n.js";
 
 const el = {};
 let loaded = false;
@@ -32,6 +33,10 @@ function snippet(text) {
 }
 
 export function mount(root) {
+  const interfaceLanguage = h("select", {"aria-label": "Idioma de la interfaz",
+    onchange: event => changeLanguage(event.currentTarget.value)},
+  h("option", {value: "es"}, "Español"), h("option", {value: "en"}, "English"));
+  interfaceLanguage.value = language;
   // --- server
   el.facts = h("dl", {class: "kv"});
   el.ctxIn = h("input", {type: "number", step: 1024, "aria-label": "Tamaño del contexto en tokens"});
@@ -78,6 +83,8 @@ export function mount(root) {
   root.append(h("header", {class: "dash-heading"}, h("div", null, h("h1", null, "Ajustes"),
     h("p", null, "Modelo, acceso local e integraciones"))),
     h("div", {class: "settings studio-settings"},
+    h("section", {class: "wide"}, h("h2", {class: "section"}, "Idioma"),
+      setting("Idioma de la interfaz", null, interfaceLanguage)),
     h("section", {class: "wide"},
       h("h2", {class: "section"}, "Servicio local", h("span", {class: "aside"}, "Los cambios afectan a todos los clientes")),
       el.facts,

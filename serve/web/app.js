@@ -3,6 +3,9 @@ import {ApiError, S, api, emit, h, onChange, setText} from "./lib.js";
 import * as monitor from "./monitor.js";
 import * as settings from "./settings.js";
 import * as company from "./company.js";
+import {localizeShell, t} from "./i18n.js";
+
+localizeShell();
 
 const pages = {monitor, settings, company};
 const pageNames = {monitor: "Monitor", settings: "Ajustes", company: "Estudio"};
@@ -28,7 +31,7 @@ function route() {
   });
   current = page;
   pages[page].show?.();
-  document.title = `${pageNames[page]} · Tintero Redux`;
+  document.title = `${t(pageNames[page])} · Tintero Redux`;
 }
 
 // ---------------------------------------------------------------- polling

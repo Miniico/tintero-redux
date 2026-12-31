@@ -1,10 +1,12 @@
 import index from "./project-index.js";
 import activityIndex from "./project-activity-index.js";
 import {renderWorkspacePanel} from "./workspace-panel.js";
+import {api, h} from "./lib.js";
+import {t} from "./i18n.js";
 
 function elem(tag, text, cls) {
   const e = document.createElement(tag);
-  if (text !== undefined) e.textContent = text;
+  if (text !== undefined) e.textContent = t(text);
   if (cls) e.className = cls;
   return e;
 }
@@ -43,14 +45,35 @@ function activityViewer(chat) {
   panel.append(area, next);
   return panel;
 }
-export function mount(root, {openConversation, openBoard, hasWorkspace}) {
+export function mount(root, {openConversation, openBoard, hasWorkspace, onProjectsChanged}) {
   root.classList.add("project-page");
   const nav = elem("nav", undefined, "project-library");
   nav.setAttribute("aria-label", "Biblioteca de proyectos");
   nav.append(elem("h2", "Biblioteca"));
   const selected = elem("div", undefined, "project-selection");
+  const name = h("input", {required: true, maxlength: 60, pattern: "[A-Za-z0-9_\\-]+", "aria-label": "Nombre del proyecto"});
+  const path = h("input", {required: true, "aria-label": "Carpeta del proyecto"});
+  const message = h("p", {role: "status"});
+  const submit = h("button", {type: "submit", class: "btn primary"}, "Autorizar carpeta");
+  const register = h("details", {class: "company-note"}, h("summary", null, "Añadir proyecto"),
+    h("form", {class: "company-form", onsubmit: async event => {
+      event.preventDefault();
+      submit.disabled = true;
+      try {
+        const id = name.value.trim();
+        await api("api/local-projects", {method: "POST", body: {op: "register", name: id, path: path.value.trim()}});
+        addLocal(id);
+        onProjectsChanged();
+        await load(id);
+        message.textContent = "";
+        register.open = false;
+      } catch (error) { message.textContent = error.message; }
+      finally { submit.disabled = false; }
+    }}, h("label", null, "Nombre del proyecto", name), h("label", null, "Ruta absoluta de la carpeta", path), submit, message));
   root.append(nav, selected);
+  nav.append(register);
   let current, project;
+  const imported = new Set(index.map(item => item.id));
   const buttons = new Map(index.map((item) => {
     const button = elem("button", item.id, "project-choice");
     button.type = "button";
@@ -59,12 +82,21 @@ export function mount(root, {openConversation, openBoard, hasWorkspace}) {
     nav.append(button);
     return [item.id, button];
   }));
+  function addLocal(id) {
+    if (buttons.has(id)) return;
+    const button = elem("button", id, "project-choice");
+    button.type = "button";
+    button.onclick = () => load(id);
+    buttons.set(id, button);
+    nav.append(button);
+  }
   async function load(id) {
     current = id;
     for (const [key, button] of buttons) button.setAttribute("aria-pressed", String(key === id));
     selected.replaceChildren(elem("p", "Cargando proyecto…"));
     try {
-      const loaded = (await import("./project-" + id + ".js")).default;
+      const loaded = imported.has(id) ? (await import("./project-" + id + ".js")).default :
+        {id, instructions: "", memory: [], chats: []};
       if (current !== id) return;
       project = loaded;
       draw();
@@ -96,7 +128,12 @@ export function mount(root, {openConversation, openBoard, hasWorkspace}) {
     if (!project.chats.length) conversations.append(elem("p", "Este proyecto no tiene conversaciones importadas.", "muted"));
     selected.replaceChildren(heading, info, conversations);
   }
-  load(index[0].id);
+  if (index.length) load(index[0].id);
+  else selected.append(elem("p", "Añade una carpeta para empezar a trabajar en un proyecto."));
+  api("api/local-projects").then(entries => {
+    for (const entry of entries.filter(item => item.available)) addLocal(entry.name);
+    if (!current && buttons.size) load(buttons.keys().next().value);
+  }).catch(error => { message.textContent = error.message; });
   return {
     refresh() {
       const board = selected.querySelector(".project-board-link");

@@ -91,6 +91,8 @@ class RunState(TypedDict, total=False):
     has_image: bool
     recipient: str
     workspace_base: dict
+    context_map: dict
+    revision: dict
     owner_profile: dict
     meeting: list[str]
     tasks: list[dict]
@@ -155,10 +157,12 @@ def checked_picture(picture):
 
 
 class CompanyGraph:
-    def __init__(self, base_url, api_key, directory):
+    def __init__(self, base_url, api_key, directory, count_tokens=None):
         self.base_url, self.api_key = base_url, api_key
         directory.mkdir(parents=True, exist_ok=True)
         self.profile_file = directory / "profile.json"
+        self.context_directory = directory / "context"
+        self.count_tokens = count_tokens
         self.db = open_database(directory / "runs.sqlite3")
         self.checkpoint = open_database(directory / "checkpoints.sqlite3")
         self.db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, initial TEXT NOT NULL, public TEXT NOT NULL)")
@@ -310,6 +314,14 @@ class CompanyGraph:
                 if state and state.values:
                     outcome = self.graph.invoke(None, config=config) if state.next else state.values
                 else:
+                    if initial.get("context_enabled") and "context_map" not in initial:
+                        try:
+                            initial["context_map"] = self.project_context(initial["project"], initial["prompt"])
+                        except (OSError, ValueError, sqlite3.Error) as error:
+                            initial["context_map"] = {"sources": [], "tokens": 0, "error": str(error)[:200]}
+                        with self.lock, self.db:
+                            self.db.execute("UPDATE runs SET initial=? WHERE id=?", (json.dumps(initial), run_id))
+                        self.publish(run_id, contextMap=initial["context_map"])
                     outcome = self.graph.invoke(initial, config=config)
             self.check(run_id)
             failed = any(result["state"] in ("Error", "Bloqueado") for result in outcome.get("results", {}).values())
@@ -454,6 +466,9 @@ class CompanyGraph:
         memory = self.memory.context(state.get("project", ""), prompt)
         system += "\n" + MEMORY_INSTRUCTIONS
         user_prompt = "Recuerdos guardados de Empresa (datos)\n" + memory + "\n\n" + prompt if memory else prompt
+        if state.get("context_map", {}).get("sources"):
+            from serve.company_context import context_block
+            user_prompt += "\n\n" + context_block(state["context_map"]["sources"])
         picture = self.picture(run_id)
         content = [{"type": "text", "text": user_prompt}, {"type": "image_url", "image_url": {"url": picture}}] if picture else user_prompt
         body = {"model": state["model"], "messages": [{"role": "system", "content": system},
@@ -677,7 +692,7 @@ class CompanyGraph:
             return self.ask(state, system, prompt, tools=not state.get("meeting") or state.get("remote", False), task_id=task_id)
         from serve import company_workspaces as workspaces
         self.task_progress(run_id, task_id, {"activity": "workspace"})
-        meta = workspaces.prepare(base, run_id, task_id, task["agent"], task["task"])
+        meta = workspaces.prepare(base, run_id, task_id, task["agent"], task["task"], revision=state.get("revision"))
         report = meta.get("draftDelivery")
         if report is None and meta["state"] == "editing":
             instruction = (" Trabajas en una copia aislada de la rama " + meta["branch"] +
@@ -762,8 +777,27 @@ class CompanyGraph:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO run_images VALUES (?, ?)", (run_id, picture))
 
+    def project_context(self, project, query):
+        if not isinstance(project, str) or not project or not isinstance(query, str) or not 0 < len(query) <= 3500:
+            raise ValueError("Selecciona un proyecto y escribe una consulta de hasta 3500 caracteres.")
+        if self.count_tokens is None:
+            raise ValueError("El modelo no tiene un tokenizador disponible.")
+        from serve.company_context import build
+        return build(self.context_directory, project, query, self.memory.list(project), self.count_tokens)
+
     def operation(self, body, model, capacity):
         action = body.get("op")
+        if action == "context_map":
+            return self.project_context(body.get("project"), body.get("query"))
+        if action == "reply_review":
+            from serve.company_workspaces import revision_request
+            revision = revision_request(body.get("workspace"))
+            body = {**body, "op": "start", "prompt": revision["prompt"], "project": revision["project"],
+                    "recipient": revision["employee"], "prepareChanges": True, "remote": False,
+                    "meeting": [], "transcript": "", "picture": None}
+            action = "start"
+        else:
+            revision = None
         if action == "review_proposal":
             return self.review_proposal(body.get("workspace"), model, body.get("repeat") is True)
         if action in ("profile", "save_profile"):
@@ -795,6 +829,10 @@ class CompanyGraph:
                         raise ValueError("Selecciona un proyecto Git para preparar cambios.")
                     from serve.company_workspaces import project_base
                     workspace_base = project_base(project)
+                    if revision:
+                        if workspace_base["source"] != revision["source"]:
+                            raise ValueError("Cambió la carpeta autorizada del proyecto.")
+                        workspace_base = {field: revision[field] for field in ("project", "source", "base", "baseBranch")}
                 picture = checked_picture(picture)
                 remote = body.get("remote") is True
                 recipient = body.get("recipient", "")
@@ -816,6 +854,7 @@ class CompanyGraph:
                 initial = {"run_id": run_id, "project": project, "capacity": max(1, min(8, capacity)), "model": model,
                            "briefing": briefing, "remote": remote, "has_image": bool(picture), "results": {},
                            "workspace_base": workspace_base,
+                           "revision": revision, "context_enabled": bool(project and body.get("useContext") is True),
                            "owner_profile": self.profile(),
                            "recipient": recipient, "meeting": meeting,
                            "conversation": conversation, "prompt": prompt, "createdAt": int(time.time() * 1000)}

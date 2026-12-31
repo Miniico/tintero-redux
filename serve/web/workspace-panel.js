@@ -1,8 +1,9 @@
 import {api} from "./lib.js";
+import {t} from "./i18n.js";
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
-  if (text !== undefined) node.textContent = text;
+  if (text !== undefined) node.textContent = t(text);
   if (cls) node.className = cls;
   return node;
 }

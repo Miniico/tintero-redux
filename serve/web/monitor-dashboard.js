@@ -1,9 +1,11 @@
 import {S, bar, clock, ctx, gib, h, secs, setText, spark} from "./lib.js";
 import {serverState, stateLabel} from "./app.js";
+import {benchmarkPanel} from "./monitor-benchmark.js";
+import {locale} from "./i18n.js";
 
 const pages = [["resumen", "Resumen", "#monitor"], ["equipo", "Equipo", "#monitor/equipo"],
-  ["estadisticas", "Estadísticas", "#monitor/estadisticas"]];
-const quantities = new Intl.NumberFormat("es-ES", {maximumFractionDigits: 1});
+  ["estadisticas", "Estadísticas", "#monitor/estadisticas"], ["pruebas", "Pruebas", "#monitor/pruebas"]];
+const quantities = new Intl.NumberFormat(locale, {maximumFractionDigits: 1});
 const ends = {stop: "Completada", length: "Límite", error: "Error", disconnect: "Desconectada",
   cancel: "Cancelada", abort: "Cancelada", tool_calls: "Herramienta"};
 const valid = Number.isFinite;
@@ -174,6 +176,7 @@ export function dashboard(root, mountDetails, updateDetails) {
     pages.map(([key, label, href]) => h("a", {href, dataset: {view: key}}, label)));
   const updated = h("span", {class: "dash-updated"});
   const content = h("div", {class: "dash-content"});
+  const benchmark = benchmarkPanel();
   const rangePicker = h("select", {onchange: (event) => {
     range = Number(event.target.value);
     update();
@@ -188,7 +191,7 @@ export function dashboard(root, mountDetails, updateDetails) {
     h("div", {class: "dash-heading"}, h("div", null, title, h("p", null, "Actividad y recursos de tu instalación local")),
       h("a", {class: "btn primary dash-chat", href: "#company"}, "Abrir Estudio", h("span", {"aria-hidden": "true"}, "↗"))),
     h("div", {class: "dash-toolbar"}, nav, h("div", {class: "dash-toolbar-end"}, updated, filter)),
-    content, details,
+    content, details, benchmark.panel,
   );
 
   function show() {
@@ -199,6 +202,9 @@ export function dashboard(root, mountDetails, updateDetails) {
       else link.removeAttribute("aria-current");
     }
     filter.hidden = details.hidden = view !== "estadisticas";
+    benchmark.panel.hidden = view !== "pruebas";
+    content.hidden = view === "pruebas";
+    if (view === "pruebas") benchmark.load();
     signature = undefined;
     update();
   }

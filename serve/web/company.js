@@ -9,6 +9,7 @@ import {createMeeting} from "./company-meeting.js";
 import {createBoard, editAlertList} from "./company-board.js";
 import {agreementsFromMinutes, openMemory} from "./company-memory.js";
 import {mount as mountProjects} from "./projects.js";
+import {contextSources, openContext} from "./company-context.js";
 
 const {lead, staff} = roster;
 const people = new Map(staff.map(person => [person.id, person]));
@@ -190,6 +191,8 @@ function render() {
         onclick: event => copy(turn.answer, event.currentTarget)}, "Copiar respuesta"));
     }
     else reply.append(h("p", {class: "company-role"}, turn.state));
+    if (turn.contextMap) reply.append(h("details", {class: "company-note"},
+      h("summary", null, "Fuentes usadas · " + turn.contextMap.tokens + " tokens"), contextSources(turn.contextMap)));
     if (turn.runId && ["done", "partial"].includes(turn.status)) {
       reply.append(h("button", {type: "button", class: "btn small", onclick: () => rememberTurn(turn)},
         turn.meeting?.length ? "Guardar acuerdos" : "Guardar recuerdo"));
@@ -586,6 +589,7 @@ async function submitRun(prompt, meeting = []) {
   render();
   try {
     const state = await callRun("start", turn.runId, {prompt, project: source, remote, transcript, prepareChanges,
+      useContext: Boolean(source && ui.useContext.checked),
       recipient, meeting, conversation: conversationId, picture: picture?.url});
     run = null;
     await watch(turn, state);
@@ -685,14 +689,20 @@ export function mount(root) {
   const libraryRoot = h("div");
   const projectStatus = h("p", {class: "company-role", role: "status"});
   const archived = oldChats();
+  const useContext = h("input", {type: "checkbox", checked: true});
+  const contextButton = h("button", {type: "button", class: "btn small", onclick: () => {
+    if (project) openContext(project, input.value);
+    else updateStatus("Selecciona un proyecto para consultar su mapa.");
+  }}, "Mapa de contexto");
   const workOptions = h("details", {class: "studio-work-options"}, h("summary", null, "Opciones del encargo"),
     h("div", {class: "company-actions"},
       h("label", {class: "company-remote", title: "Permite consultas de solo lectura en las cuentas conectadas"},
         remote, "GitHub y Cloudflare"),
-      h("label", {class: "company-remote"}, prepareChanges, "Preparar cambios en copias separadas"), git));
+      h("label", {class: "company-remote"}, prepareChanges, "Preparar cambios en copias separadas"),
+      h("label", {class: "company-remote"}, useContext, "Añadir fuentes del proyecto"), git));
   const composer = h("form", {class: "company-form", onsubmit: send}, input, picker, attachmentRow,
     h("div", {class: "studio-composer-actions"},
-      h("div", {class: "company-actions"}, attach, workOptions),
+      h("div", {class: "company-actions"}, attach, contextButton, workOptions),
       h("div", {class: "company-actions"}, resumeButton, stopButton, sendButton)), status);
   const conversationView = h("section", {class: "studio-conversation company-conversation", "aria-label": "Conversación de Estudio"},
     h("div", {class: "studio-chat-tools"}, h("label", null, "Conversaciones", saved), h("label", null, "Hablar con", recipientSelect),
@@ -709,7 +719,7 @@ export function mount(root) {
   ui = {select, conversations: saved, input, send: sendButton, stop: stopButton, resume: resumeButton, status, attachment: attachmentRow,
     thread, cards, attach, activity, remote, git, office, roster, liveStatus, officeSize: officeSizeField,
     inbox: inboxPanel, exportReport, chatTitle, chatContext, recipient: recipientSelect, prepareChanges, ownerButton,
-    room, roomToggle, board, boardToggle, editWarnings, navigation, contextBar, libraryRoot, projectStatus,
+    room, roomToggle, board, boardToggle, editWarnings, navigation, contextBar, libraryRoot, projectStatus, useContext,
     views: {conversacion: conversationView, oficina: officeView, encargos: tasksView, proyectos: projectsView}};
   root.append(h("header", {class: "dash-heading studio-company-heading"},
     h("div", null, h("h1", null, "Estudio"), h("p", null, "Inés Marín · Coordinación de proyectos")),
@@ -729,7 +739,7 @@ export function show() {
   const route = location.hash.split("/")[1];
   view = views.some(([key]) => key === route) ? route : "conversacion";
   if (view === "proyectos" && !ui.library) {
-    ui.library = mountProjects(ui.libraryRoot, {openConversation: fromProject, hasWorkspace, openBoard: id => {
+    ui.library = mountProjects(ui.libraryRoot, {openConversation: fromProject, hasWorkspace, onProjectsChanged: loadProjects, openBoard: id => {
       if (run) { ui.projectStatus.textContent = "Espera a que termine el encargo actual."; return; }
       if (project !== id) {
         project = ui.select.value = id;
